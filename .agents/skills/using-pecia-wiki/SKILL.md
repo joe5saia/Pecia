@@ -88,5 +88,6 @@ A session also ends by itself two hours after you last pushed, fetched or ran `w
 `wiki-land` and the git credential helper print one line, prefixed with their name, and exit 1. Git then reports that it could not read a username or password: the helper's line above that says why.
 
 - `the fork is too large to land`: running `wiki-land` again does not help. Stop and report it.
+- `has a name of only dots and spaces`: a committed name such as `...` cannot be in a wiki, and every unlanded commit is checked. Start a new session and commit the work there under another name.
 - An Artifacts call failed, or the workspace is overloaded or restarting: wait a few seconds and run the command again. Repeating any step does no harm.
 - `the credential is missing or wrong`: the session or its token does not belong to this stage, or the token was rotated. Report it.

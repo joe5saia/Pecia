@@ -1,4 +1,4 @@
-import { CommitSha, ForkTooLarge, tokenSecret } from "@pecia/wiki-api";
+import { CommitSha, ForkTooLarge, PageRefused, tokenSecret } from "@pecia/wiki-api";
 import type { RemoteUrl } from "@pecia/wiki-api";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -6,6 +6,7 @@ import * as Match from "effect/Match";
 import * as Redacted from "effect/Redacted";
 import * as git from "isomorphic-git";
 import http from "isomorphic-git/http/web";
+import * as Edit from "./Edit.ts";
 import { MemoryFs } from "./MemoryFs.ts";
 import * as Pack from "./Pack.ts";
 import type { TreeEntry, TreeSha } from "./Repos.ts";
@@ -185,17 +186,97 @@ const packPath = ".git/objects/pack/pack-fork.pack";
  */
 type Cache = NonNullable<Parameters<typeof git.readCommit>[0]["cache"]>;
 
-/** The parents of a commit in the repo, or none if the repo does not have the commit. */
-const parentsOf = async (fs: MemoryFs, cache: Cache, oid: string): Promise<ReadonlyArray<string>> => {
+/** A commit of the repo, or `undefined` if the repo does not have it. */
+const heldCommit = async (fs: MemoryFs, cache: Cache, oid: string) => {
   try {
     const { commit } = await git.readCommit({ fs, dir, oid, cache });
-    return commit.parent;
+    return commit;
   } catch (error) {
     if (error instanceof git.Errors.NotFoundError) {
-      return [];
+      return undefined;
     }
     throw error;
   }
+};
+
+/** The parents of a commit in the repo, or none if the repo does not have the commit. */
+const parentsOf = async (fs: MemoryFs, cache: Cache, oid: string): Promise<ReadonlyArray<string>> =>
+  (await heldCommit(fs, cache, oid))?.parent ?? [];
+
+const decoder = new TextDecoder();
+
+/**
+ * The entries of a tree the repo holds, read from its bytes, or none if the repo does not have it.
+ * isomorphic-git's own parse throws at the names `heldName` looks for, before it can say where they are.
+ */
+const heldTree = async (
+  fs: MemoryFs,
+  cache: Cache,
+  oid: string,
+): Promise<ReadonlyArray<{ readonly name: string; readonly oid: string; readonly directory: boolean }>> => {
+  const read = await git.readObject({ fs, dir, oid, format: "content", cache }).catch((error: unknown) => {
+    if (error instanceof git.Errors.NotFoundError) {
+      return undefined;
+    }
+    throw error;
+  });
+  if (read === undefined || !(read.object instanceof Uint8Array)) {
+    return [];
+  }
+  // Each entry is `<mode> <name>\0` and 20 bytes of hash.
+  const bytes = read.object;
+  const entries = [];
+  for (let at = 0; at < bytes.length;) {
+    const space = bytes.indexOf(32, at);
+    const end = space === -1 ? -1 : bytes.indexOf(0, space);
+    if (end === -1) {
+      break;
+    }
+    entries.push({
+      name: decoder.decode(bytes.subarray(space + 1, end)),
+      oid: bytes.subarray(end + 1, end + 21).toHex(),
+      directory: decoder.decode(bytes.subarray(at, space)) === "40000",
+    });
+    at = end + 21;
+  }
+  return entries;
+};
+
+/**
+ * The path of the first name in a tree of the repo's commits from `head` that some system reads as
+ * `.` or `..` (`Edit.aliasesDot`). Only the commits and directories the repo holds are read: the
+ * rest are main's, which had them before.
+ */
+const heldName = async (fs: MemoryFs, cache: Cache, head: string): Promise<string | undefined> => {
+  const seen = new Set([head]);
+  const commits = [head];
+  const trees: Array<{ readonly oid: string; readonly path: string }> = [];
+  for (let oid = commits.pop(); oid !== undefined; oid = commits.pop()) {
+    const commit = await heldCommit(fs, cache, oid);
+    if (commit === undefined) {
+      continue;
+    }
+    trees.push({ oid: commit.tree, path: "" });
+    for (const parent of commit.parent) {
+      if (!seen.has(parent)) {
+        seen.add(parent);
+        commits.push(parent);
+      }
+    }
+  }
+  for (let tree = trees.pop(); tree !== undefined; tree = trees.pop()) {
+    for (const entry of await heldTree(fs, cache, tree.oid)) {
+      const path = tree.path === "" ? entry.name : `${tree.path}/${entry.name}`;
+      if (Edit.aliasesDot(entry.name)) {
+        return path;
+      }
+      if (entry.directory && !seen.has(entry.oid)) {
+        seen.add(entry.oid);
+        trees.push({ oid: entry.oid, path });
+      }
+    }
+  }
+  return undefined;
 };
 
 /**
@@ -244,7 +325,7 @@ export const land = Effect.fn("Git.land")(function* (options: {
   readonly expectedForkHead?: CommitSha | undefined;
   readonly note: string;
   readonly limits: LandLimits;
-}): Effect.fn.Return<LandOutcome, ForkTooLarge | GitError> {
+}): Effect.fn.Return<LandOutcome, ForkTooLarge | PageRefused | GitError> {
   const { fork, main, mainHead, limits } = options;
   // Land the head the fork has now: the agent may have pushed again since the caller looked.
   const forkHead = yield* smart(SmartHttp.advertised(endpoint(fork), "refs/heads/main"));
@@ -293,6 +374,11 @@ export const land = Effect.fn("Git.land")(function* (options: {
   const descends = yield* attempt("read fork commits", () => descendsFrom(fs, cache, head, mainHead));
   if (!descends) {
     return behind;
+  }
+  // Git takes such a name, but no page can be edited beside it, nor the wiki checked out on Windows.
+  const aliased = yield* attempt("read fork trees", () => heldName(fs, cache, head));
+  if (aliased !== undefined) {
+    return yield* new PageRefused({ path: aliased, reason: "invalid_path" });
   }
 
   // The pack goes to main as the fork sent it, deltas and all, and main moves only if it is still at `mainHead`.
@@ -388,6 +474,10 @@ const unreadable = async (
   path: string,
 ): Promise<string | undefined> => {
   if (from !== undefined) {
+    // isomorphic-git refuses to write such a name back, so the directory could not be written at all.
+    if (from.entries.some((entry) => Edit.aliasesDot(entry.name))) {
+      return path;
+    }
     const oid = await git.writeTree({ fs, dir, tree: from.entries.map((entry) => keptEntry(entry)) });
     if (oid !== from.sha) {
       return path;

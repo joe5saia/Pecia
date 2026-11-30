@@ -179,6 +179,48 @@ layer(ServerLive("landing"), { excludeTestServices: true })("landing", (it) => {
     }),
   );
 
+  it.effect(
+    "a fork with a name of only dots and spaces in any new commit is refused with its path, and main stays where it is",
+    () =>
+      Effect.gen(function* () {
+        const wiki = yield* createWorkspace("dots");
+        const base = yield* wiki.head;
+        const a = yield* openSandbox("dots");
+        yield* a.exec("mkdir", ["-p", "docs/notes/. ."]);
+        yield* a.write("notes/. ./a.md", "a\n");
+        yield* a.git("add", "--all");
+        yield* a.git("commit", "--message", "A name of only dots and spaces");
+        // Renaming it in a later commit leaves it in the history main would get.
+        yield* a.git("mv", "notes/. .", "notes/ok");
+        yield* a.git("commit", "--message", "Rename it");
+        yield* a.git("push", "origin", "HEAD:main");
+        const forkHead = yield* a.git("rev-parse", "HEAD");
+
+        const land = yield* a.land;
+        const response = yield* api("POST", `/sessions/${a.sessionId}/land`, { as: asSandbox(a) });
+        const events = yield* eventually(eventsOf("dots"), (logged) =>
+          logged.some((event) => event["event"] === "land.refused"),
+        );
+        expect({
+          land: { exitCode: land.exitCode, error: land.error },
+          response,
+          head: yield* wiki.head,
+          event: events.find((event) => event["event"] === "land.refused"),
+        }).toMatchObject({
+          land: { exitCode: 1, error: expect.stringContaining("'notes/. .' has a path") },
+          response: { status: 422, body: { _tag: "PageRefused", path: "notes/. .", reason: "invalid_path" } },
+          head: base,
+          event: { sessionId: a.sessionId, reason: "invalid_path", path: "notes/. .", mainSha: base, forkHead },
+        });
+
+        // Dots beside other characters are a name like any other.
+        const b = yield* openSandbox("dots");
+        yield* b.exec("mkdir", ["-p", "docs/v1...2"]);
+        const sha = yield* b.commit("v1...2/.notes.md", "b\n");
+        expect(yield* b.land).toMatchObject({ exitCode: 0, output: `landed ${sha}` });
+      }),
+  );
+
   it.effect("a land that Artifacts will not let write to main fails, rather than saying behind", () =>
     Effect.gen(function* () {
       const server = yield* Server;

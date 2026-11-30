@@ -147,6 +147,8 @@ export class NotYourSession extends Schema.TaggedError<NotYourSession>()(
  * limit, is not text, is where something other than a file is, has a path git
  * or a file system would not take, or is in a directory the service cannot
  * write back as it is. Repeating the call does not help (docs/editing.md).
+ * A land answers it, with `invalid_path`, for a name in the fork's new commits
+ * that is only dots and spaces (docs/mvp.md, "Landing").
  */
 export class PageRefused extends Schema.TaggedError<PageRefused>()(
   "PageRefused",
@@ -170,9 +172,9 @@ export class PageRefused extends Schema.TaggedError<PageRefused>()(
       not_a_file: "is not a file: a directory, a link or a file in its way is there",
       reserved_path: "is inside .git, or a name some system reads as .git, where no page can be",
       invalid_path:
-        "has a path that is not well-formed text, has a control character or a backslash, or has a name over 255 bytes",
+        "has a path that is not well-formed text, has a control character or a backslash, has a name over 255 bytes, or has a name of only dots and spaces, which Windows reads as . or ..",
       unwritable_directory:
-        "is in a directory the service cannot write back as it is: one of its names is not UTF-8 text, or it is not as git writes one",
+        "is in a directory the service cannot write back as it is: one of its names is not UTF-8 text or only dots and spaces, or it is not as git writes one",
     } as const satisfies Record<PageRefused["reason"], string>;
     return `'${this.path}' ${why[this.reason]}`;
   }

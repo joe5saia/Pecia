@@ -67,6 +67,15 @@ const dotGit = /^(?:\.git|git~1)[. ]*(?::|$)/i;
 
 const isDotGit = (segment: string): boolean => dotGit.test(segment.replaceAll(hfsIgnored, ""));
 
+/**
+ * A name of only dots and spaces, before any `:`, which Windows reads as `.` or `..` once it drops
+ * them from the end of a name. Git refuses it in a tree checked out on Windows, and isomorphic-git
+ * refuses it in every tree it reads or writes, so a directory that holds one cannot be edited.
+ */
+const dotsAndSpaces = /^[. ]+(?::|$)/;
+
+export const aliasesDot = (segment: string): boolean => dotsAndSpaces.test(segment.replaceAll(hfsIgnored, ""));
+
 /** A control character, which no page's name has, or a backslash, which Windows reads as a slash. */
 const unsafeCharacter = /[\p{Cc}\\]/u;
 
@@ -80,7 +89,7 @@ const placeRefused = (path: FilePath): PageRefused["reason"] | undefined => {
     return "invalid_path";
   }
   const segments = segmentsOf(path);
-  if (segments.some((segment) => encoder.encode(segment).byteLength > maxNameBytes)) {
+  if (segments.some((segment) => encoder.encode(segment).byteLength > maxNameBytes || aliasesDot(segment))) {
     return "invalid_path";
   }
   if (segments.some((segment) => isDotGit(segment))) {

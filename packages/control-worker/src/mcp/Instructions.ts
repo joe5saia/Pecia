@@ -66,6 +66,7 @@ One session per task. You can hold several, each in its own checkout.
    - nothing_to_land: main already has your fork's head. If you expected changes, you have not committed or pushed them.
    - Conflict: your fork's head is not the one you named. Push, check git rev-parse HEAD, and land again.
    - ForkTooLarge: stop and tell the user; landing again does not help.
+   - PageRefused: a file or directory name in your commits is only dots and spaces, which Windows reads as . or .., so it cannot be in a wiki. Every commit main lacks is checked, so a later commit that renames it does not help: start a new session, copy your changes into it under another name, and land from there.
 
 ## Comments
 
@@ -104,7 +105,7 @@ A failed call answers code, message, retryable, recovery { action, instructions 
 - retry: wait a few seconds and call again (only for reads).
 - read_again: read the current state (get_session, get_thread or list_threads), check the change still applies, and call with what you read now. A write that answered Unavailable may or may not have happened: always read before trying it again.
 - fix_input: change the input as the instructions say (NotFound, AnchorMismatch, IdempotencyKeyReuse, InvalidCursor).
-- start_new_session: SessionNotActive (the session ended) or NotYourSession (another principal's or an orchestrator's session). Start your own.
+- start_new_session: SessionNotActive (the session ended), NotYourSession (another principal's or an orchestrator's session) or PageRefused (a name in the fork's commits). Start your own.
 - stop: tell the user (ForkTooLarge, NotYourComment).
 
 Give the user the reference of a failure you report; it finds the call in pecia's logs.

@@ -231,6 +231,7 @@ export type ToolErrorTag =
   | "NotFound"
   | "SessionNotActive"
   | "ForkTooLarge"
+  | "PageRefused"
   | "AnchorMismatch"
   | "NotYourComment"
   | "NotYourSession"
@@ -250,6 +251,11 @@ const recoveries: Record<
     instructions: "The session has ended. Start a new one; if it was parked, tell the user what its fork holds.",
   },
   ForkTooLarge: { action: "stop", instructions: "Land in smaller steps from a new session. Do not repeat the call." },
+  PageRefused: {
+    action: "start_new_session",
+    instructions:
+      "A name in the fork's commits cannot be in a wiki. Start a new session, copy your changes into it under another name, and land from there.",
+  },
   AnchorMismatch: {
     action: "fix_input",
     instructions: "Quote text that occurs once in main's copy of the page, or comment on the whole page.",
