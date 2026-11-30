@@ -183,7 +183,7 @@ export class SandboxGroup extends HttpApiGroup.make("sandbox")
     HttpApiEndpoint.post("land", "/sessions/:id/land", {
       params: SessionParams,
       success: LandResponse,
-      error: [NotFound, SessionNotActive, ForkTooLarge, ArtifactsUnavailable, WorkspaceUnavailable],
+      error: [NotFound, SessionNotActive, ForkTooLarge, PageRefused, ArtifactsUnavailable, WorkspaceUnavailable],
     }),
     // The comments on the session's wiki, for the agent (docs/comments.md). An agent writes as its session.
     HttpApiEndpoint.get("listSessionThreads", "/sessions/:id/threads", {

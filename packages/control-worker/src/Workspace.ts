@@ -192,7 +192,10 @@ export interface Workspace {
   readonly land: (
     sessionId: SessionId,
     sessionKey: string,
-  ) => Effect.Effect<LandResponse, Unauthorized | NotFound | SessionNotActive | ForkTooLarge | ArtifactsUnavailable>;
+  ) => Effect.Effect<
+    LandResponse,
+    Unauthorized | NotFound | SessionNotActive | ForkTooLarge | PageRefused | ArtifactsUnavailable
+  >;
   /** Land over MCP, as the principal that started the session, only if the fork's head is `expectedForkHead`. */
   readonly landAs: (
     sessionId: SessionId,
@@ -200,7 +203,7 @@ export interface Workspace {
     expectedForkHead: CommitSha,
   ) => Effect.Effect<
     LandResponse,
-    NotFound | SessionNotActive | NotYourSession | ForkTooLarge | Conflict | ArtifactsUnavailable
+    NotFound | SessionNotActive | NotYourSession | ForkTooLarge | PageRefused | Conflict | ArtifactsUnavailable
   >;
   /**
    * Commit a person's edit on top of main and move main to it (docs/editing.md).
@@ -485,12 +488,14 @@ interface UsageEvents {
     readonly objects?: number;
     readonly inflatedBytes?: number;
   };
+  /** Over a landing limit, or with a name no page may be beside (`Git.land`). */
   readonly "land.refused": OfSession & {
-    readonly limit: ForkTooLarge["limit"];
-    readonly max: number;
     readonly mainSha: string;
     readonly forkHead: string;
-  };
+  } & (
+      | { readonly limit: ForkTooLarge["limit"]; readonly max: number }
+      | { readonly reason: PageRefused["reason"]; readonly path: string }
+    );
   readonly "session.ended": OfSession & {
     readonly state: "closed" | "parked";
     readonly reason: "closed" | "idle";
@@ -815,7 +820,11 @@ export const make: Effect.Effect<Workspace, never, Sql | Repos | WorkspaceConfig
       base: WorkspaceRow,
       mainHead: CommitSha,
       expectedForkHead: CommitSha | undefined,
-    ): Effect.fn.Return<Git.LandOutcome, ForkTooLarge | Git.GitError | ArtifactsUnavailable, Scope.Scope> {
+    ): Effect.fn.Return<
+      Git.LandOutcome,
+      ForkTooLarge | PageRefused | Git.GitError | ArtifactsUnavailable,
+      Scope.Scope
+    > {
       const forkToken = yield* scopedToken(session.fork_name, "read");
       const mainToken = yield* scopedToken(base.name, "write");
       return yield* Git.land({
@@ -1074,7 +1083,7 @@ export const make: Effect.Effect<Workspace, never, Sql | Repos | WorkspaceConfig
   const landFound = Effect.fnUntraced(function* (
     { session, base }: Found,
     expectedForkHead: CommitSha | undefined,
-  ): Effect.fn.Return<LandResponse, SessionNotActive | ForkTooLarge | Conflict | ArtifactsUnavailable> {
+  ): Effect.fn.Return<LandResponse, SessionNotActive | ForkTooLarge | PageRefused | Conflict | ArtifactsUnavailable> {
     const sessionId = session.session_id;
     yield* requireActive(session);
     yield* touch(sessionId);
@@ -1093,9 +1102,14 @@ export const make: Effect.Effect<Workspace, never, Sql | Repos | WorkspaceConfig
     const outcome: Git.LandOutcome =
       forkHead === undefined || forkHead === mainHead
         ? { _tag: "NothingToLand" }
-        : yield* Effect.tapErrorTag(publish(session, base, mainHead, expectedForkHead), "ForkTooLarge", (error) =>
+        : yield* publish(session, base, mainHead, expectedForkHead).pipe(
             // Worth an event of its own: it says a wiki is reaching what a Worker can land.
-            record("land.refused", { ...who, limit: error.limit, max: error.max, mainSha: mainHead, forkHead }),
+            Effect.tapErrorTag("ForkTooLarge", (error) =>
+              record("land.refused", { ...who, limit: error.limit, max: error.max, mainSha: mainHead, forkHead }),
+            ),
+            Effect.tapErrorTag("PageRefused", (error) =>
+              record("land.refused", { ...who, reason: error.reason, path: error.path, mainSha: mainHead, forkHead }),
+            ),
           );
     // The agent pushed again between the head read above and the land's own read.
     if (outcome._tag === "ForkMoved") {

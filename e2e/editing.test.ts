@@ -467,6 +467,38 @@ layer(ServerLive("editing"), { excludeTestServices: true })("editing", (it) => {
   );
 
   it.effect(
+    "a page beside a name of only dots and spaces, which a wiki may hold from before lands refused it, is refused as unwritable",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* Server;
+        const wiki = yield* createWorkspace("dots");
+        const agent = yield* openSandbox("dots");
+        yield* agent.exec("mkdir", ["-p", "docs/notes/..."]);
+        yield* agent.write("notes/.../a.md", "a\n");
+        yield* agent.write("notes/b.md", "b\n");
+        yield* agent.git("add", "--all");
+        yield* agent.git("commit", "--message", "A name of only dots");
+        // Put straight on main, as a land before the rule did.
+        yield* server.artifacts.git("dots", "fetch", agent.docs, "HEAD:refs/heads/main");
+        const head = yield* wiki.head;
+        const pages = yield* pagesOf("dots");
+
+        expect(yield* publish("dots", "notes/c.md", null, "c\n")).toMatchObject(
+          refusal("notes/c.md", "unwritable_directory"),
+        );
+        expect(yield* publish("dots", "notes/b.md", pages.get("notes/b.md") ?? null, "b again\n")).toMatchObject(
+          refusal("notes/b.md", "unwritable_directory"),
+        );
+        expect(yield* wiki.head).toBe(head);
+        // Pages elsewhere are not affected.
+        expect(yield* publish("dots", "elsewhere.md", null, "e\n")).toMatchObject({
+          status: 200,
+          body: { status: "published" },
+        });
+      }),
+  );
+
+  it.effect(
     "a page at the size limit is published and one a byte over is refused, as is a page that is not text or not a file",
     () =>
       Effect.gen(function* () {
@@ -510,6 +542,10 @@ layer(ServerLive("editing"), { excludeTestServices: true })("editing", (it) => {
           ["tab\tbed.md", "invalid_path"],
           [String.raw`back\slash.md`, "invalid_path"],
           [`dir/${"é".repeat(127)}.md`, "invalid_path"],
+          // Windows reads a name of only dots and spaces as `.` or `..`.
+          ["x/.../config", "invalid_path"],
+          ["x/. /config", "invalid_path"],
+          ["x/.. :y/config", "invalid_path"],
         ] as const;
         const answers = yield* Effect.forEach(places, ([path]) => publish("limits", path, null, "x\n"));
         expect(answers.map((answer) => ({ status: answer.status, body: answer.body }))).toEqual(
@@ -518,9 +554,10 @@ layer(ServerLive("editing"), { excludeTestServices: true })("editing", (it) => {
         // A commit's message ends at a NUL for git, so one is no message.
         expect((yield* publish("limits", "ok.md", null, "x\n", { message: "a\u0000b" })).status).toBe(400);
         expect(yield* wiki.head).toBe(head);
-        // Names that only look like those are pages: 255 bytes exactly, and `.github`.
+        // Names that only look like those are pages: 255 bytes exactly, `.github`, and dots with a letter.
         const longest = `dir/${"é".repeat(126)}.md`;
         expect(yield* publish("limits", longest, null, "x\n")).toMatchObject({ status: 200 });
+        expect(yield* publish("limits", "x/...a/.b.md", null, "x\n")).toMatchObject({ status: 200 });
         expect(yield* publish("limits", ".github/notes.md", null, "x\n")).toMatchObject({ status: 200 });
         yield* wiki.git("fsck", "--strict");
         // A new sandbox still checks the wiki out.
