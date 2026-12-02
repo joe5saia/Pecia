@@ -6,16 +6,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Access } from "../Access.ts";
 import { Workspaces } from "../Handlers.ts";
-import {
-  authorize,
-  canonical,
-  exchange,
-  gitEndpoint,
-  isWorkloadExchange,
-  OAuth,
-  scopes,
-  Unreachable,
-} from "../OAuth.ts";
+import { authorize, canonical, exchange, gitEndpoint, isGitExchange, OAuth, scopes, Unreachable } from "../OAuth.ts";
 import { gitCredentialScript } from "./GitCredential.ts";
 import { setupPage } from "./Instructions.ts";
 
@@ -109,11 +100,11 @@ export const route = Effect.fn("Mcp.route")(
       );
     }
 
-    // The token endpoint: pecia's workload grant here, everything else, revocation included, in the provider.
+    // The token endpoint: pecia's git exchange here, everything else, revocation included, in the provider.
     if (path === "/oauth/token" && request.method === "POST") {
       const body = yield* Effect.promise(() => web.clone().text());
       const form = new URLSearchParams(body);
-      if (isWorkloadExchange(form)) {
+      if (isGitExchange(form)) {
         const workspaces = yield* Workspaces;
         return yield* exchange(form, (sessionId) => workspaces.get(workspaceOfSession(sessionId)));
       }

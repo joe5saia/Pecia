@@ -276,3 +276,111 @@ export const openMcpSandbox = Effect.fnUntraced(function* (setup: ReadonlyArray<
   };
   return sandbox;
 });
+
+export interface GrantSandbox {
+  readonly dir: string;
+  /** Hand the credential helper another MCP access token, as a client does after a refresh. */
+  readonly accessToken: (token: string) => Effect.Effect<void>;
+  readonly git: (...args: ReadonlyArray<string>) => Effect.Effect<CommandResult>;
+  /** Write, commit and push one page; answers the new head. */
+  readonly commit: (path: string, content: string) => Effect.Effect<string>;
+}
+
+/**
+ * A throwaway checkout of a session started without a workload, whose git gets
+ * its tokens the way a client without an Amp orb does (Marcus's isomorphic-git
+ * `onAuth`): on every request it exchanges the client's MCP access token at
+ * /oauth/token for a wiki:git token, then asks the git endpoint for the remote's
+ * Artifacts token. The access token is in a file of the sandbox, which only this
+ * double reads.
+ */
+export const openGrantSandbox = Effect.fnUntraced(function* (
+  session: { readonly sessionId: string; readonly forkRemote: string; readonly mainRemote: string },
+  accessToken: string,
+) {
+  const server = yield* Server;
+  const home = yield* Effect.acquireRelease(
+    Effect.promise(() => mkdtemp(join(tmpdir(), "pecia-e2e-grant-"))),
+    (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
+  );
+  const tokenFile = join(home, "access-token");
+  const helper = join(home, "grant-credential");
+  yield* Effect.promise(async () => {
+    await writeFile(tokenFile, accessToken);
+    await writeFile(
+      helper,
+      `#!/usr/bin/env bash
+set -euo pipefail
+remote=$1
+[ "$2" = get ] || exit 0
+cat >/dev/null
+fail() { printf 'grant-credential: %s\\n' "$1" >&2; exit 1; }
+answer=$(curl -sS -X POST ${JSON.stringify(`${server.url}/oauth/token`)} \\
+  --data-urlencode grant_type=urn:ietf:params:oauth:grant-type:token-exchange \\
+  --data-urlencode subject_token_type=urn:ietf:params:oauth:token-type:access_token \\
+  --data-urlencode subject_token@${JSON.stringify(tokenFile)} \\
+  --data-urlencode scope=wiki:git --data-urlencode client_id=pecia-git \\
+  --data-urlencode resource=${JSON.stringify(`${server.url}/git/sessions/${session.sessionId}`)} -w '\\n%{http_code}')
+status=\${answer##*$'\\n'}
+body=\${answer%$'\\n'*}
+[ "$status" = 200 ] || fail "the token exchange answered $status: $(printf '%s' "$body" | jq -r '.error_description // .error')"
+git_token=$(printf '%s' "$body" | jq -er .access_token)
+answer=$(curl -sS -X POST ${JSON.stringify(`${server.url}/git/sessions/${session.sessionId}`)}"?remote=$remote" -H @<(printf 'authorization: Bearer %s\\n' "$git_token") -w '\\n%{http_code}')
+status=\${answer##*$'\\n'}
+body=\${answer%$'\\n'*}
+[ "$status" = 200 ] || fail "the git endpoint answered $status: $(printf '%s' "$body" | jq -r '.error_description // .error')"
+printf '%s' "$body" | jq -er '"username=\\(.username)\\npassword=\\(.password)"'
+`,
+      { mode: 0o755 },
+    );
+  });
+  const env = {
+    PATH: process.env["PATH"] ?? "",
+    HOME: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_NAME: "agent",
+    GIT_AUTHOR_EMAIL: "agent@example.com",
+    GIT_COMMITTER_NAME: "agent",
+    GIT_COMMITTER_EMAIL: "agent@example.com",
+  };
+  const evidence = (line: string) => appendFileSync(join(server.evidence, "sandboxes.log"), `${line}\n`);
+  const exec = (command: string, args: ReadonlyArray<string>) =>
+    runCommand(command, args, { cwd: home, env, log: (line) => evidence(`grant$ ${line}`) });
+  const dir = join(home, "checkout");
+  const cloned = yield* exec("git", [
+    "clone",
+    "-c",
+    `credential.${session.forkRemote}.helper=!"${helper}" fork`,
+    "-c",
+    `credential.${session.mainRemote}.helper=!"${helper}" main`,
+    session.forkRemote,
+    dir,
+  ]);
+  if (cloned.exitCode !== 0) {
+    return yield* Effect.die(new Error(`the clone failed: ${cloned.stderr}`));
+  }
+  const git = (...args: ReadonlyArray<string>) => exec("git", ["-C", dir, ...args]);
+  const must = Effect.fnUntraced(function* (...args: ReadonlyArray<string>) {
+    const result = yield* git(...args);
+    if (result.exitCode !== 0) {
+      return yield* Effect.die(new Error(`git ${args.join(" ")} failed: ${result.stderr}`));
+    }
+    return result.stdout.trim();
+  });
+  yield* must("remote", "add", "upstream", session.mainRemote);
+  const sandbox: GrantSandbox = {
+    dir,
+    accessToken: (token) => Effect.promise(() => writeFile(tokenFile, token)),
+    git,
+    commit: Effect.fnUntraced(function* (path: string, content: string) {
+      yield* Effect.promise(() => writeFile(join(dir, path), content));
+      yield* must("add", path);
+      yield* must("commit", "--message", `Edit ${path}`);
+      yield* must("push", "origin", "HEAD:main");
+      return yield* must("rev-parse", "HEAD");
+    }),
+  };
+  return sandbox;
+});

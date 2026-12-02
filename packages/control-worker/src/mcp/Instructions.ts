@@ -41,6 +41,7 @@ The MCP tools manage workspaces, sessions and comments. They never read or write
    - workspace, agent (such as "amp", "claude-code" or "codex") and model (your model name);
    - a new idempotencyKey, such as "<workspace>-<date>-1";
    - in an Amp orb, workload { issuer: "https://ampcode.com/api/workload-identity", subject: <the value of $AMP_THREAD_ID> }. Git then works only from this thread.
+   - without workload, the session is bound to your sign-in: git works only for a client that exchanges its own MCP access token for git tokens (read the pecia-setup skill). pecia-git-credential cannot.
 2. It answers sessionId, forkRemote, mainRemote and setup: shell commands. Run them as they are, in order, in the directory where the checkout should go. They install pecia-git-credential after checking its SHA-256 and clone the fork into a directory named after the session. If they fail, read the pecia-setup skill.
 3. Keep the sessionId: every later tool call names it. get_session answers the setup commands again, and the session's state, fork head and whether it has unlanded commits.
 
@@ -162,6 +163,8 @@ The helper needs bash, curl, jq, sha256sum, Git 2.40 or later, and the amp CLI: 
 
 On your own machine, or in Claude Code or Codex outside an Amp orb, the tools work but the helper cannot get tokens. Tell the user that cloning needs an Amp orb.
 
+A client whose own code runs git, such as an agent host using isomorphic-git, can instead start the session without workload and, on each fetch or push, exchange its own MCP access token at the stage's token endpoint (RFC 8693, scope wiki:git, the session's git endpoint as the resource) for a 10-minute git token, then ask the session's git endpoint for the remote's username and password. pecia's docs/mcp.md, "Git without a workload identity", has the exact requests. The grant needs wiki:write and must be the sign-in that started the session. That code holds the tokens; the model never sees them.
+
 Never print a token, run the token exchange or git credential fill yourself, or put a token in a file or command line.
 
 ## Troubleshooting
@@ -171,7 +174,7 @@ The helper prints one line, prefixed pecia-git-credential; git then says it coul
 - "no 'amp' here" or "'amp orb id-token' failed": not an Amp orb. Git cannot get tokens here.
 - "the token exchange answered 400: the session has ended": start a new session.
 - "... the session does not exist": the setup commands are from another stage or a mistyped session. Run get_session's setup commands again.
-- "... the session is not bound to this workload": start a new session with this thread's $AMP_THREAD_ID as the workload subject.
+- "... the session is not bound to this workload": start a new session with this thread's $AMP_THREAD_ID as the workload subject. A session started without workload has no Amp git.
 - "... the subject token does not verify" or "names no principal": this Amp user is not one pecia knows, or the token is for another stage. Tell the user.
 - "... the session's grant has been revoked" or the git endpoint answers 403: the person signed the client out. They sign in again; then start a new session.
 - "answered 503" or "could not reach": pecia or its identity issuer is out of reach for a moment. Retry the git command after a few seconds.

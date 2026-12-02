@@ -107,7 +107,7 @@ const specs: Record<
   start_session: {
     title: "Start a session",
     description:
-      "Creates a session and its private fork. Answers the session ID, the remotes and shell commands that clone the fork with pecia-git-credential. Pass workload to let that executor run git.",
+      "Creates a session and its private fork. Answers the session ID, the remotes and shell commands that clone the fork with pecia-git-credential. Pass workload to let that executor run git; without it, git is for the client's own sign-in.",
     write: true,
     destructive: false,
     idempotent: false,

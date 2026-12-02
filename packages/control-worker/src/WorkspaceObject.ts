@@ -171,8 +171,8 @@ export const WorkspaceObjectLive = WorkspaceObject.make(
           Logs.structured(workspace.startSession(name, request, binding, once)),
         getSession: (sessionId) => Logs.structured(workspace.getSession(sessionId)),
         bindingOf: (sessionId) => Logs.structured(workspace.bindingOf(sessionId)),
-        issueGitToken: (sessionId, workload, tokenHash, expiresAtMs) =>
-          Logs.structured(workspace.issueGitToken(sessionId, workload, tokenHash, expiresAtMs)),
+        issueGitToken: (sessionId, holder, tokenHash, expiresAtMs) =>
+          Logs.structured(workspace.issueGitToken(sessionId, holder, tokenHash, expiresAtMs)),
         gitCredential: (sessionId, tokenHash, remote) =>
           Logs.structured(workspace.gitCredential(sessionId, tokenHash, remote)),
         sessionAuthorAs: (sessionId, principal) => Logs.structured(workspace.sessionAuthorAs(sessionId, principal)),

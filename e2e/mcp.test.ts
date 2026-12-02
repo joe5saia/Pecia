@@ -5,7 +5,7 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import { request as httpRequest } from "node:http";
 import { ampIssuer } from "./support/Amp.ts";
-import { call, connect, memoryProvider, openConsent, openMcpSandbox, signIn } from "./support/Mcp.ts";
+import { call, connect, memoryProvider, openConsent, openGrantSandbox, openMcpSandbox, signIn } from "./support/Mcp.ts";
 import { api, createWorkspace, eventsOf } from "./support/Wiki.ts";
 import { Server, ServerLive } from "./support/Server.ts";
 
@@ -75,7 +75,17 @@ const exchangeFor = (sessionId: string, subjectToken: string, origin: string) =>
     client_id: "pecia-git",
   });
 
-/** A session started over MCP, bound to the Amp thread `thread`. */
+/** The exchange of an MCP access token, as a client without a workload identity asks it. */
+const grantExchangeFor = (sessionId: string, accessToken: string, origin: string) =>
+  tokenRequest({
+    grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+    subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
+    subject_token: accessToken,
+    resource: `${origin}/git/sessions/${sessionId}`,
+    scope: "wiki:git",
+    client_id: "pecia-git",
+  });
+
 const refreshWith = (token: string) =>
   tokenRequest({
     grant_type: "refresh_token",
@@ -89,6 +99,23 @@ const gitCredentialFor = (sessionId: string, token: string) =>
     headers: { authorization: `Bearer ${token}` },
   });
 
+/** A session started over MCP without a workload: bound to the grant that started it. */
+const startUnbound = Effect.fnUntraced(function* (client: Parameters<typeof call>[0], workspace: string, key: string) {
+  const started = yield* call(client, "start_session", {
+    workspace,
+    agent: "marcus",
+    model: "e2e-model",
+    idempotencyKey: key,
+  });
+  if (started.isError) {
+    return yield* Effect.die(new Error(JSON.stringify(started.body)));
+  }
+  return Schema.decodeUnknownSync(
+    Schema.Struct({ sessionId: Schema.String, forkRemote: Schema.String, mainRemote: Schema.String }),
+  )(started.structured);
+});
+
+/** A session started over MCP, bound to the Amp thread `thread`. */
 const startBound = Effect.fnUntraced(function* (
   client: Parameters<typeof call>[0],
   workspace: string,
@@ -518,6 +545,128 @@ layer(ServerLive("mcp"), { excludeTestServices: true })("mcp", (it) => {
         expect(everything).not.toContain(token);
       }
     }),
+  );
+
+  it.effect(
+    "a client signed in with wiki:write starts a session without a workload, and its git pushes with its own sign-in until it is revoked",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* Server;
+        const { client, memory } = yield* signIn({ write: true });
+        yield* call(client, "create_workspace", { name: "mcp-grant" });
+        const session = yield* startUnbound(client, "mcp-grant", "grant-1");
+        const detail = yield* call(client, "get_session", { sessionId: session.sessionId });
+        expect(detail).toMatchObject({ isError: false, structured: { binding: { workload: null } } });
+
+        const sandbox = yield* openGrantSandbox(session, memory.tokens()?.access_token ?? "");
+        const head = yield* sandbox.commit("page.md", "from a grant\n");
+        expect((yield* sandbox.git("fetch", "upstream")).exitCode).toBe(0);
+        const landed = yield* call(client, "land_session", { sessionId: session.sessionId, expectedForkHead: head });
+        expect(landed).toMatchObject({ isError: false, structured: { status: "landed", sha: head } });
+        expect(yield* server.artifacts.git("mcp-grant", "show", "main:page.md")).toBe("from a grant");
+
+        // A refreshed access token is of the same grant, so git goes on with it.
+        const refreshed = yield* refreshWith(memory.tokens()?.refresh_token ?? "");
+        const next = Schema.decodeUnknownSync(
+          Schema.Struct({ access_token: Schema.String, refresh_token: Schema.String }),
+        )(refreshed.body);
+        yield* sandbox.accessToken(next.access_token);
+        expect((yield* sandbox.git("fetch", "origin")).exitCode).toBe(0);
+
+        const issued = (yield* server.logs).filter(
+          (entry) =>
+            entry.message === "oauth.workload_exchange" && entry.annotations["sessionId"] === session.sessionId,
+        );
+        expect(issued.map((entry) => [entry.annotations["result"], entry.annotations["via"]])).toContainEqual([
+          "issued",
+          "grant",
+        ]);
+        const tokenIssued = (yield* server.logs).find(
+          (entry) => entry.message === "git.token_issued" && entry.annotations["sessionId"] === session.sessionId,
+        );
+        expect(tokenIssued?.annotations).toMatchObject({ via: "grant", workspace: "mcp-grant" });
+        expect(tokenIssued?.annotations["issuer"]).toBeUndefined();
+
+        // Signing the client out revokes the grant: its access token no longer exchanges.
+        const revoked = yield* tokenRequest({
+          token: next.refresh_token,
+          token_type_hint: "refresh_token",
+          client_id: "https://client.pecia-e2e.dev/client.json",
+        });
+        expect(revoked.status).toBe(200);
+        const after = yield* sandbox.git("fetch", "origin");
+        expect(after.exitCode).not.toBe(0);
+        expect(after.stderr).toContain("grant-credential: the token exchange answered 400");
+        expect(yield* server.artifacts.exists(`mcp-grant--${session.sessionId}`)).toBe(true);
+        const everything = JSON.stringify(yield* server.logs);
+        expect(everything).not.toContain(next.access_token);
+      }),
+  );
+
+  it.effect(
+    "an access token exchanges only for a session its own grant started without a workload, and only with wiki:write",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* Server;
+        const a = yield* signIn({ write: true });
+        const b = yield* signIn({ write: true });
+        const reader = yield* signIn({ write: false });
+        yield* call(a.client, "create_workspace", { name: "mcp-grant-refusals" });
+        const unbound = yield* startUnbound(a.client, "mcp-grant-refusals", "grant-refusals-1");
+        const thread = "T-e2e-grant-refusals";
+        const bound = yield* startBound(a.client, "mcp-grant-refusals", thread, "grant-refusals-2");
+        const accessOf = (signedIn: typeof a) => signedIn.memory.tokens()?.access_token ?? "";
+
+        const issued = yield* grantExchangeFor(unbound.sessionId, accessOf(a), server.url);
+        expect(issued).toMatchObject({
+          status: 200,
+          body: { token_type: "Bearer", expires_in: 600, scope: "wiki:git" },
+        });
+        expect(issued.headers.get("cache-control")).toBe("no-store");
+        const gitToken = Schema.decodeUnknownSync(Schema.Struct({ access_token: Schema.String }))(
+          issued.body,
+        ).access_token;
+        expect((yield* gitCredentialFor(unbound.sessionId, gitToken)).status).toBe(200);
+        expect((yield* gitCredentialFor(bound.sessionId, gitToken)).status).toBe(401);
+
+        const refusals = {
+          readOnly: yield* grantExchangeFor(unbound.sessionId, accessOf(reader), server.url),
+          otherSignIn: yield* grantExchangeFor(unbound.sessionId, accessOf(b), server.url),
+          workloadSession: yield* grantExchangeFor(bound.sessionId, accessOf(a), server.url),
+          gitToken: yield* grantExchangeFor(unbound.sessionId, gitToken, server.url),
+          refreshToken: yield* grantExchangeFor(unbound.sessionId, a.memory.tokens()?.refresh_token ?? "", server.url),
+          garbage: yield* grantExchangeFor(unbound.sessionId, "not-a-token", server.url),
+        };
+        expect(
+          Object.fromEntries(Object.entries(refusals).map(([name, answer]) => [name, [answer.status, answer.body]])),
+        ).toMatchObject({
+          readOnly: [400, { error: "invalid_scope" }],
+          otherSignIn: [400, { error: "invalid_target", error_description: "the session is not bound to this grant" }],
+          workloadSession: [400, { error: "invalid_target" }],
+          gitToken: [400, { error: "invalid_request" }],
+          refreshToken: [400, { error: "invalid_request" }],
+          garbage: [400, { error: "invalid_request" }],
+        });
+        // The bound thread's own identity token does not reach a session started without a workload.
+        const identity = yield* server.amp.idToken({ threadId: thread, audience: server.url });
+        expect(yield* exchangeFor(unbound.sessionId, identity, server.url)).toMatchObject({
+          status: 400,
+          body: { error_description: "the session is not bound to this workload" },
+        });
+        // The workload path is unchanged beside it.
+        expect((yield* exchangeFor(bound.sessionId, identity, server.url)).status).toBe(200);
+
+        const logged = (yield* server.logs).filter(
+          (entry) => entry.message === "oauth.workload_exchange" && entry.annotations["via"] === "grant",
+        );
+        expect(logged.map((entry) => entry.annotations["reason"])).toEqual(
+          expect.arrayContaining(["scope", "binding", "token"]),
+        );
+        const everything = JSON.stringify(yield* server.logs);
+        for (const token of [accessOf(a), accessOf(b), accessOf(reader), gitToken]) {
+          expect(everything).not.toContain(token);
+        }
+      }),
   );
 
   it.effect("a repeated start_session key answers the same session; the key with other input is refused", () =>

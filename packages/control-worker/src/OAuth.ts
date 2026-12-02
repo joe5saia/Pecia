@@ -17,6 +17,7 @@ import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
 import type { Caller } from "./Access.ts";
 import type { RemoteWorkspace } from "./Handlers.ts";
+import type { GitHolder } from "./Workspace.ts";
 import { Principals } from "./Principals.ts";
 import type { Principal, WorkloadIssuer } from "./Principals.ts";
 import { GrantId, TokenHash } from "./Repos.ts";
@@ -52,6 +53,8 @@ const gitTokenTtlSeconds = 600;
 
 const tokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange";
 const idTokenType = "urn:ietf:params:oauth:token-type:id_token";
+/** The subject token type of the grant exchange: the client's MCP access token. */
+const accessTokenType = "urn:ietf:params:oauth:token-type:access_token";
 
 export class OAuth extends Context.Service<
   OAuth,
@@ -352,9 +355,10 @@ const keysOf = (issuer: WorkloadIssuer) => {
   return keys;
 };
 
-/** Whether a token request is pecia's workload grant rather than one of the provider's. */
-export const isWorkloadExchange = (form: URLSearchParams): boolean =>
-  form.get("grant_type") === tokenExchange && form.get("subject_token_type") === idTokenType;
+/** Whether a token request is pecia's git exchange, of a workload identity or of an MCP grant, rather than one of the provider's. */
+export const isGitExchange = (form: URLSearchParams): boolean =>
+  form.get("grant_type") === tokenExchange &&
+  (form.get("subject_token_type") === idTokenType || form.get("subject_token_type") === accessTokenType);
 
 type Refusal =
   | "signature"
@@ -365,7 +369,9 @@ type Refusal =
   | "principal"
   | "session"
   | "binding"
-  | "grant";
+  | "grant"
+  | "token"
+  | "scope";
 
 /** The exchange refuses the request: the caller's mistake, with the RFC 8693 error it answers. */
 class Refused extends Data.TaggedError("Refused")<{
@@ -395,11 +401,15 @@ const reasonOf = (cause: errors.JOSEError): Refusal => {
 const keysUnreachable = (cause: errors.JOSEError): boolean =>
   cause instanceof errors.JWKSTimeout || cause instanceof errors.JWKSInvalid || cause.constructor === errors.JOSEError;
 
+/** What the exchange took as its subject token: a workload's identity token, or an MCP client's access token. */
+type Via = "workload" | "grant";
+
 /** The fields of an `oauth.workload_exchange` event (docs/operations.md, "Monitor usage"). */
 type WorkloadExchange =
-  | { readonly result: "issued"; readonly issuer: string; readonly sessionId: string }
-  | { readonly result: "refused"; readonly reason: Refusal }
-  | { readonly result: "unavailable" };
+  | { readonly result: "issued"; readonly via: "workload"; readonly issuer: string; readonly sessionId: string }
+  | { readonly result: "issued"; readonly via: "grant"; readonly sessionId: string }
+  | { readonly result: "refused"; readonly via: Via; readonly reason: Refusal }
+  | { readonly result: "unavailable"; readonly via: Via };
 
 const record = (fields: WorkloadExchange) =>
   Effect.annotateLogs(Effect.logInfo("oauth.workload_exchange"), { event: "oauth.workload_exchange", ...fields });
@@ -458,8 +468,36 @@ const verifyIdentity = Effect.fnUntraced(function* (secret: Redacted.Redacted, o
 });
 
 /**
+ * The grant an MCP access token of this stage stands for, if it may write. The
+ * provider checks the token's audience (`/mcp`), expiry and that its grant
+ * still holds it; a wiki:git token is not one of the provider's, so it fails here.
+ */
+const verifyGrant = Effect.fnUntraced(function* (secret: Redacted.Redacted) {
+  const oauth = yield* OAuth;
+  const principals = yield* Principals;
+  const verified = yield* Effect.tryPromise({
+    // The provider's API takes the token's text.
+    try: () => oauth.verify(Redacted.value(secret)),
+    catch: () => new Unreachable({ message: "the grant could not be read" }),
+  });
+  if (verified === null) {
+    return yield* refused("token", "invalid_request", "the subject token is not a valid access token of this stage");
+  }
+  if (!verified.scope.includes(scopes.write)) {
+    return yield* refused("scope", "invalid_scope", `the subject token's grant lacks ${scopes.write}`);
+  }
+  if (principals.byId(verified.props.principal) === undefined) {
+    return yield* refused("principal", "invalid_request", "the subject token names no principal");
+  }
+  return { _tag: "Grant", principal: verified.props.principal, grantId: grantOf(secret) } as const;
+});
+
+/**
  * pecia's token-exchange grant (RFC 8693): an identity token from a trusted
- * issuer in, a 10-minute wiki:git token for one session's git endpoint out.
+ * issuer, or an MCP access token with wiki:write, in; a 10-minute wiki:git
+ * token for one session's git endpoint out. An identity token reaches only a
+ * session bound to its workload, an access token only a session its grant
+ * started without one (`Workspace.issueGitToken`).
  */
 export const exchange = Effect.fn("OAuth.exchange")(function* (
   form: URLSearchParams,
@@ -477,8 +515,18 @@ export const exchange = Effect.fn("OAuth.exchange")(function* (
   const sessionId = resource.startsWith(prefix)
     ? Schema.decodeUnknownOption(SessionId)(resource.slice(prefix.length))
     : undefined;
+  const via: Via = form.get("subject_token_type") === accessTokenType ? "grant" : "workload";
+  const subjectToken = Redacted.make(form.get("subject_token") ?? "");
   const attempt = Effect.gen(function* () {
-    const identity = yield* verifyIdentity(Redacted.make(form.get("subject_token") ?? ""), oauth.origin);
+    const holder: GitHolder =
+      via === "grant"
+        ? yield* verifyGrant(subjectToken)
+        : yield* Effect.map(verifyIdentity(subjectToken, oauth.origin), (identity) => ({
+            _tag: "Workload" as const,
+            issuer: identity.issuer,
+            subject: identity.subject,
+            principal: identity.principal.id,
+          }));
     if (sessionId === undefined || sessionId._tag === "None") {
       return yield* refused("session", "invalid_target", "the resource is not a session's git endpoint");
     }
@@ -490,13 +538,14 @@ export const exchange = Effect.fn("OAuth.exchange")(function* (
     if (binding === undefined || !(yield* holdsGrant(binding.principal, binding.grantId))) {
       return yield* refused("grant", "invalid_target", "the session's grant has been revoked");
     }
-    yield* workspace.issueGitToken(
-      id,
-      { issuer: identity.issuer, subject: identity.subject, principal: identity.principal.id },
-      yield* tokenHashOf(token),
-      expiresAt,
+    yield* workspace.issueGitToken(id, holder, yield* tokenHashOf(token), expiresAt);
+    yield* record(
+      Match.valueTags(holder, {
+        Workload: (workload) =>
+          ({ result: "issued", via: "workload", issuer: workload.issuer, sessionId: id }) as const,
+        Grant: () => ({ result: "issued", via: "grant", sessionId: id }) as const,
+      }),
     );
-    yield* record({ issuer: identity.issuer, result: "issued", sessionId: id });
     return json(200, {
       // Where the token leaves the program: the answer to the helper that asked.
       access_token: Redacted.value(token),
@@ -511,18 +560,24 @@ export const exchange = Effect.fn("OAuth.exchange")(function* (
       NotFound: () => Effect.fail(refused("session", "invalid_target", "the session does not exist")),
       SessionNotActive: () => Effect.fail(refused("session", "invalid_target", "the session has ended")),
       NotYourSession: () =>
-        Effect.fail(refused("binding", "invalid_target", "the session is not bound to this workload")),
+        Effect.fail(
+          refused(
+            "binding",
+            "invalid_target",
+            via === "grant" ? "the session is not bound to this grant" : "the session is not bound to this workload",
+          ),
+        ),
       WorkspaceUnavailable: (error) => Effect.fail(new Unreachable({ message: error.message })),
     }),
     Effect.catchTags({
       Refused: (error) =>
         Effect.as(
-          record({ result: "refused", reason: error.reason }),
+          record({ result: "refused", via, reason: error.reason }),
           oauthError(error.status, error.error, error.message),
         ),
       Unreachable: () =>
         Effect.as(
-          record({ result: "unavailable" }),
+          record({ result: "unavailable", via }),
           oauthError(503, "temporarily_unavailable", "try again in a few seconds", { "retry-after": "5" }),
         ),
     }),

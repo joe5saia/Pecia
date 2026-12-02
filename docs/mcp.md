@@ -20,7 +20,7 @@ Each stage serves an MCP server at `<stage URL>/mcp`. Agents use its tools to ma
 | `get_session` | `wiki:read` | One session: state, remotes, workload binding, and whether it has unlanded commits |
 | `list_threads`, `get_thread` | `wiki:read` | Comment threads and their revisions |
 | `create_workspace` | `wiki:write` | Creates a wiki; repeating it changes nothing |
-| `start_session` | `wiki:write` | Creates a session and its fork, bound to a workload identity; answers the remotes and setup commands. Takes an `idempotencyKey` |
+| `start_session` | `wiki:write` | Creates a session and its fork, bound to a workload identity, or without one to the grant that started it; answers the remotes and setup commands. Takes an `idempotencyKey` |
 | `land_session` | `wiki:write` | Lands the fork when its head is `expectedForkHead`: `landed`, `behind`, or `nothing_to_land` |
 | `end_session` | `wiki:write` | `closed`, or `parked` when the fork has unlanded commits; repeating it answers the same state |
 | `create_thread`, `reply_thread`, `set_thread_state`, `delete_comment`, `move_threads` | `wiki:write` | Comments ([comments.md](comments.md)). A write names the thread revision it read (`expectedRevision`, or `expectedThreads` for a move); a stale one fails with `Conflict`. A comment body is plain text, never rendered ([comments.md](comments.md), "Format") |
@@ -34,6 +34,7 @@ A grant without `wiki:write` does not see the write tools. Calling one anyway an
 | MCP access token (`wiki:read`, `wiki:write`) | The MCP client | 15 minutes | Only if the client stores it where the agent's shell reaches, as Claude Code and Codex do on your own machine. Joe accepts this for local agents |
 | MCP refresh token | The MCP client | 14 days, rotated on each use | Same as above. Never in a tool result. Signing a client in again, as on a second machine, keeps the earlier sign-ins; revoke a grant to end one |
 | Workload identity token (`amp orb id-token`) | The orb | A few minutes | Only if the agent runs the command itself |
+| MCP access token as a subject token | A client that does the grant exchange itself, such as Marcus's isomorphic-git `onAuth` | The access token's 15 minutes | Only if that client exposes it to its model; Marcus keeps it in its host |
 | `wiki:git` token | `pecia-git-credential`, in one shell variable | 10 minutes | Only if the agent runs the token exchange itself |
 | Artifacts token for one remote | git, for one fetch or push | `PECIA_GIT_TOKEN_TTL`, 15 minutes by default | Only if the agent calls `git credential fill` |
 
@@ -44,6 +45,7 @@ No tool result ever carries a token. A session started over MCP has no session k
 - **MCP clients** (Claude Code, Codex, Amp, and claude.ai connectors) use OAuth 2.1 with the provider from `@cloudflare/workers-oauth-provider`. The client finds `/.well-known/oauth-protected-resource/mcp` (RFC 9728) from the `WWW-Authenticate` of a 401, then the authorization server metadata. It registers with a Client ID Metadata Document (CIMD), then sends the person to `/authorize`. The provider does not offer dynamic client registration.
 - **`/authorize`** stays behind Cloudflare Access with the install's login method (`PECIA_IDP_TYPE`), so the consent page knows the person's email. Only an email in `PECIA_PRINCIPALS` can consent, and a service token gets 403. The page shows the client's verified domain, where access is sent, and a warning for a loopback redirect. `wiki:read` is always granted; `wiki:write` only if the person ticks it.
 - **Git** in an Amp orb uses `pecia-git-credential`. Each time git asks it, it gets an identity token from `amp orb id-token --audience <stage URL>` and exchanges it at `/oauth/token` (RFC 8693, `client_id=pecia-git`, `resource=<stage URL>/git/sessions/<id>`) for a `wiki:git` token. It then asks `POST /git/sessions/<id>?remote=fork|main` for an Artifacts token for that one remote. The checkout's `credential.helper` names the helper by its full path, `$HOME/.local/bin/pecia-git-credential`, so git finds it whatever `PATH` is. The exchange checks the token against its issuer's JWKS, the stage URL as the audience, the principal in `workloads`, and the session's binding to that thread. It refuses a token issued to another thread, another user, or another stage, or one that is expired or forged. Other workload issuers are added to `workloadIssuers`.
+- **Git without a workload identity** (Marcus, in a Cloudflare Durable Object). A session started with no `workload` is bound to the grant that started it. The client exchanges its MCP access token at `/oauth/token` the same way, with `subject_token_type=urn:ietf:params:oauth:token-type:access_token`, for the same 10-minute `wiki:git` token, then calls `POST /git/sessions/<id>` as above. Nothing is installed: the client does this in its own code, on every fetch and push. The exchange checks the token with the provider (this stage's `/mcp` audience, not expired, its grant not revoked), requires `wiki:write`, the principal, and that the session's grant is the token's grant. A refreshed access token keeps its grant, so it goes on working; another sign-in, even of the same person and client, is another grant and is refused, as is a wiki:git or refresh token. The two kinds never cross: an identity token reaches only a session bound to its workload, an access token only a session bound to no workload. Revoking the grant stops both the exchange and the git endpoint at once. `pecia-git-credential` still uses the workload path only.
 
 The paths in `bypassedPaths` (`worker.ts`) skip Access through the `McpBypass` Access application, because MCP clients send OAuth tokens, not Access credentials. `/authorize` and the rest of the stage stay behind Access. The Worker checks those requests itself: `/mcp` checks Host and Origin, then the bearer token, the principal, and the scope; `/oauth/token` and `/git/*` check their own tokens. `/setup` and `/tools/pecia-git-credential` serve fixed text and hold no secret. Every MCP and OAuth path, `/authorize` included, is rate limited to 120 requests a minute per IP (`OAuthRateLimit`).
 
@@ -68,7 +70,7 @@ Then run `/mcp` (Claude Code) or `codex mcp login pecia` and approve the consent
 ## Known gaps
 
 - A default Codex cannot connect until its `mcp_2026_07_28` feature is on by default (see Contract).
-- Git over MCP needs a workload identity. Only Amp's issuer is configured.
+- Git over MCP needs a workload identity or a client that does the grant exchange itself; `pecia-git-credential` does only the workload path, and only Amp's issuer is configured.
 - claude.ai and Claude Desktop have no shell, so they get the management tools only. Page reads over MCP are a possible future addition.
 
 ## Scenarios

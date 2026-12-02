@@ -51,8 +51,8 @@ export const overRpc = (stub: Stub): RemoteWorkspace => ({
   startSession: (name, request, binding, once) => reached(stub.startSession(name, request, binding, once)),
   getSession: (sessionId) => reached(stub.getSession(sessionId)),
   bindingOf: (sessionId) => reached(stub.bindingOf(sessionId)),
-  issueGitToken: (sessionId, workload, tokenHash, expiresAtMs) =>
-    reached(stub.issueGitToken(sessionId, workload, tokenHash, expiresAtMs)),
+  issueGitToken: (sessionId, holder, tokenHash, expiresAtMs) =>
+    reached(stub.issueGitToken(sessionId, holder, tokenHash, expiresAtMs)),
   gitCredential: (sessionId, tokenHash, remote) => reached(stub.gitCredential(sessionId, tokenHash, remote)),
   sessionAuthorAs: (sessionId, principal) => reached(stub.sessionAuthorAs(sessionId, principal)),
   landAs: (sessionId, principal, expectedForkHead) => reached(stub.landAs(sessionId, principal, expectedForkHead)),

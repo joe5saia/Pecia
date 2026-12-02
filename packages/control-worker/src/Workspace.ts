@@ -126,6 +126,15 @@ export interface StartBinding {
   readonly workload: WorkloadBinding | null;
 }
 
+/**
+ * Who asks the token exchange for a session's git (docs/mcp.md, "Git"): the
+ * workload the session is bound to, or, for a session started without one,
+ * the grant that started it.
+ */
+export type GitHolder =
+  | (WorkloadBinding & { readonly _tag: "Workload"; readonly principal: PrincipalId })
+  | { readonly _tag: "Grant"; readonly principal: PrincipalId; readonly grantId: GrantId };
+
 /** An Artifacts token for one remote of a session, handed to git by `pecia-git-credential`. */
 export interface GitCredential {
   readonly password: string;
@@ -164,12 +173,13 @@ export interface Workspace {
   readonly getSession: (sessionId: SessionId) => Effect.Effect<SessionDetail, NotFound | ArtifactsUnavailable>;
   /**
    * Keep the hash of a wiki:git token the token exchange issues for an active
-   * session bound to this workload (docs/mcp.md, "The token exchange").
+   * session bound to this holder (docs/mcp.md, "The token exchange"): its
+   * workload, or its grant when it was started without one.
    * Answers the grant the session was started with, for the Worker to check.
    */
   readonly issueGitToken: (
     sessionId: SessionId,
-    workload: WorkloadBinding & { readonly principal: PrincipalId },
+    holder: GitHolder,
     tokenHash: TokenHash,
     expiresAtMs: number,
   ) => Effect.Effect<{ readonly grantId: GrantId }, NotFound | SessionNotActive | NotYourSession>;
@@ -517,7 +527,10 @@ interface UsageEvents {
           readonly reason: PageRefused["reason"] | AnchorMismatch["reason"];
         }
     );
-  readonly "git.token_issued": { readonly workspace: string; readonly sessionId: string; readonly issuer: string };
+  readonly "git.token_issued": { readonly workspace: string; readonly sessionId: string } & (
+    | { readonly via: "workload"; readonly issuer: string }
+    | { readonly via: "grant" }
+  );
   readonly "thread.created": ByAuthor & {
     readonly workspace: string;
     readonly threadId: string;
@@ -1654,20 +1667,19 @@ export const make: Effect.Effect<Workspace, never, Sql | Repos | WorkspaceConfig
   });
 
   const issueGitToken: Workspace["issueGitToken"] = Effect.fn("Workspace.issueGitToken")(
-    function* (
-      sessionId: SessionId,
-      workload: WorkloadBinding & { readonly principal: PrincipalId },
-      tokenHash: TokenHash,
-      expiresAtMs: number,
-    ) {
+    function* (sessionId: SessionId, holder: GitHolder, tokenHash: TokenHash, expiresAtMs: number) {
       const { session } = yield* findSession(sessionId);
       const binding = yield* bindingRow(sessionId);
-      if (
-        binding === undefined ||
-        binding.principal !== workload.principal ||
-        binding.issuer !== workload.issuer ||
-        binding.subject !== workload.subject
-      ) {
+      // A session bound to a workload answers only that workload, and one started without a workload only
+      // the grant that started it: neither kind of holder reaches the other kind of session.
+      const bound =
+        binding !== undefined &&
+        binding.principal === holder.principal &&
+        Match.valueTags(holder, {
+          Workload: (workload) => binding.issuer === workload.issuer && binding.subject === workload.subject,
+          Grant: (grant) => binding.issuer === null && binding.subject === null && binding.grant_id === grant.grantId,
+        });
+      if (binding === undefined || !bound) {
         return yield* new NotYourSession({ sessionId });
       }
       yield* requireActive(session);
@@ -1679,11 +1691,14 @@ export const make: Effect.Effect<Workspace, never, Sql | Repos | WorkspaceConfig
         sessionId,
         expiresAtMs,
       );
-      yield* record("git.token_issued", {
-        workspace: workspaceOfSession(sessionId),
-        sessionId,
-        issuer: workload.issuer,
-      });
+      const name = workspaceOfSession(sessionId);
+      yield* record(
+        "git.token_issued",
+        Match.valueTags(holder, {
+          Workload: (workload) => ({ workspace: name, sessionId, via: "workload" as const, issuer: workload.issuer }),
+          Grant: () => ({ workspace: name, sessionId, via: "grant" as const }),
+        }),
+      );
       return { grantId: binding.grant_id };
     },
     // Under the same lock as `end`, so no token is issued to a session that is ending.

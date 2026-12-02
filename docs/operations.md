@@ -192,8 +192,8 @@ There are three records of what happened, from the most to the least detailed.
 | `session.settled` | A closed fork's ten minutes are over | `workspace`, `sessionId`, `agent`, `model`, `state` (`deleted`, `parked`), `forkHead` |
 | `mcp.tool` | Every MCP tool call ([mcp.md](mcp.md)) | `tool`, `result` (`success`, `failure`, `outcome_unknown`), `durationMs`, `reference` (also in the failure the client got), `code` for a failure |
 | `oauth.consent` | A person approves an app on `/authorize` | `principal`, `clientId`, `scope` |
-| `oauth.workload_exchange` | Every token exchange of a workload identity for a `wiki:git` token | `result` (`issued`, `refused`, `unavailable`); `issuer` and `sessionId` when issued, `reason` when refused |
-| `git.token_issued` | A `wiki:git` token is issued for a session | `workspace`, `sessionId`, `issuer` |
+| `oauth.workload_exchange` | Every token exchange of a workload identity or an MCP access token for a `wiki:git` token | `result` (`issued`, `refused`, `unavailable`), `via` (`workload`, `grant`); `sessionId` when issued, and `issuer` for `workload`; `reason` when refused (`token` and `scope` are the grant path's own) |
+| `git.token_issued` | A `wiki:git` token is issued for a session | `workspace`, `sessionId`, `via` (`workload`, `grant`); `issuer` for `workload` |
 
 An entry can take up to ten minutes to show up in Workers Logs after the call that wrote it.
 
