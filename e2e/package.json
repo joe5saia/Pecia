@@ -8,8 +8,8 @@
     "@modelcontextprotocol/core": "2.4.0",
     "@pecia/wiki-api": "workspace:*",
     "effect": "4.2.0",
-    "jose": "6.2.18",
-    "playwright-core": "1.65.1",
-    "workerd": "1.20261127.1"
+    "jose": "6.2.19",
+    "playwright-core": "1.65.2",
+    "workerd": "1.20261202.1"
   }
 }
