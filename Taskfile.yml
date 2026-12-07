@@ -257,7 +257,8 @@ tasks:
       # Task's shell has no umask: the file is made private before anything is written to it.
       mkdir -p -m 700 "$(dirname '{{.FILE}}')"
       rm -f '{{.FILE}}.new' && touch '{{.FILE}}.new' && chmod 600 '{{.FILE}}.new'
-      pnpm exec alchemy state read pecia/{{.STAGE}}/OrchestratorToken --no-input --log-level none |
+      # Without --reveal, alchemy masks the secret as the text `<redacted>`.
+      pnpm exec alchemy state read pecia/{{.STAGE}}/OrchestratorToken --reveal --no-input --log-level none |
         jq -er '"PECIA_ACCESS_CLIENT_ID=\(.attr.clientId)\nPECIA_ACCESS_CLIENT_SECRET=\(.attr.clientSecret.__redacted__)"' >'{{.FILE}}.new'
       mv '{{.FILE}}.new' '{{.FILE}}'
       echo "wrote {{.STAGE}}'s orchestrator token to {{.FILE}}"
