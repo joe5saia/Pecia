@@ -9,7 +9,7 @@
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
-    "tsrs": "7.1.0-beta.tsrs6",
+    "tsrs": "7.1.0-beta.tsrs9",
     "typescript": "7.1.0-beta",
     "vitest": "5.1.2"
   },
