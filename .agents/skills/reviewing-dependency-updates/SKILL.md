@@ -65,11 +65,13 @@ Run all of these on the branch and read the output:
 
 Then wait until every check on the pull request's head commit has passed (`gh pr checks <n> --watch`).
 
+When a check fails the same way on unchanged `origin/main`, and the update does not touch the code or config that check covers, the update did not cause it; do not change the update to hide it. Merge anyway (step 5), then fix the failure on main with a separate push (AGENTS.md, "Landing changes") and watch its run as step 6 does; Joe has authorized that push. Say so in your pull request comment. If the update might cause the failure or make it worse, or you cannot tell, ask Joe.
+
 ## 5. Merge
 
 Merge only when all of these hold:
 
-- Every check in step 4 passed on the head commit you will merge.
+- Every check in step 4 passed on the head commit you will merge, except one that fails the same way on main as step 4 describes.
 - Each change from step 2 either does not reach code pecia uses, which you showed with a search, or is handled by a fix that `task check` or the smoke test exercises.
 - The branch contains the current `origin/main` (`git fetch origin && git merge-base --is-ancestor origin/main HEAD`). If it does not, look at the pull request's branch on `origin` first: Dependabot rebases its own branch when main moves, as long as nobody else committed to it, so the branch may already contain main. Then check out that commit and repeat step 4. Otherwise rebase onto `origin/main`. When `pnpm-lock.yaml` conflicts, take main's version and run `pnpm install` to regenerate it. Push with `git push --force-with-lease`, then repeat step 4. Other Dependabot pull requests are reviewed at the same time, and whichever merges first moves main for the others.
 
