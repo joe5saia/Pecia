@@ -9,10 +9,10 @@
     "@pecia/wiki-api": "workspace:*",
     "alchemy": "2.0.0-beta.88",
     "effect": "4.2.0",
-    "isomorphic-git": "1.44.19",
-    "jose": "6.2.18"
+    "isomorphic-git": "1.45.1",
+    "jose": "6.2.19"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261127.1"
+    "@cloudflare/workers-types": "5.20261202.1"
   }
 }

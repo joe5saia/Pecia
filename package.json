@@ -4,10 +4,10 @@
   "type": "module",
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.2.0",
-    "@go-task/cli": "3.54.0",
+    "@go-task/cli": "3.55.0",
     "@types/node": "26.6.11",
-    "oxfmt": "0.80.0",
-    "oxlint": "1.95.0",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
     "tsrs": "7.1.0-beta.tsrs6",
     "typescript": "7.1.0-beta",
