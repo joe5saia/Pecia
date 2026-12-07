@@ -7,6 +7,6 @@
   },
   "dependencies": {
     "approx-string-match": "2.0.3",
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   }
 }
