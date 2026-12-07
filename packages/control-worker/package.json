@@ -5,14 +5,14 @@
   "dependencies": {
     "@alchemy.run/cloudflare": "2.0.0-beta.87",
     "@cloudflare/workers-oauth-provider": "1.4.0",
-    "@effect/platform-node": "4.1.7",
+    "@effect/platform-node": "4.2.0",
     "@pecia/wiki-api": "workspace:*",
     "alchemy": "2.0.0-beta.87",
-    "effect": "4.1.7",
-    "isomorphic-git": "1.44.19",
-    "jose": "6.2.18"
+    "effect": "4.2.0",
+    "isomorphic-git": "1.45.0",
+    "jose": "6.2.19"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261127.1"
+    "@cloudflare/workers-types": "5.20261202.1"
   }
 }
