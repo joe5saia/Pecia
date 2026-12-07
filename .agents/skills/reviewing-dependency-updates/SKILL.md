@@ -27,7 +27,21 @@ Check out the branch (`gh pr checkout <n>`) and run `pnpm install --frozen-lockf
 
 For each direct bump, read the release notes of every version between old and new, not only the newest: the package's GitHub releases (`gh release list` and `gh release view` on its repository), its `CHANGELOG.md` (also in `node_modules/<package>/` after the install), and for a GitHub Action its releases and `action.yml`. Note each breaking change, deprecation, changed default, and new requirement (Node version, peer dependency), then search pecia for the APIs it touches with `rg`. Read transitive changelogs when a direct dependency's notes point at them or the version jump is large.
 
-Several dependencies are pre-releases pinned exactly: `effect` and `@effect/*` (4.x beta), `alchemy` and `@alchemy.run/cloudflare` (2.0.0-beta), `typescript` and `tsrs` (7.1 beta). Their beta-to-beta bumps can break APIs even though Dependabot calls them patches, so read them as closely as a major. `effect`, `@effect/platform-node` and `@effect/vitest` move together; so do `alchemy` and `@alchemy.run/cloudflare`. If the pull request bumps only some packages of a pair, bump the rest to the same version in the same `package.json` files.
+Several dependencies are pre-releases pinned exactly: `effect` and `@effect/*` (4.x beta), `alchemy` and `@alchemy.run/cloudflare` (2.0.0-beta), `typescript` and `tsrs` (7.1 beta). Their beta-to-beta bumps can break APIs even though Dependabot calls them patches, so read them as closely as a major. `effect`, `@effect/platform-node` and `@effect/vitest` move together; so do `alchemy` and `@alchemy.run/cloudflare`, which Dependabot's `alchemy` group sends in one pull request. If the pull request bumps only some packages of a pair, bump the rest to the same version in the same `package.json` files.
+
+### An Alchemy update and the state stores
+
+An Alchemy release can raise the state store's version (`STATE_STORE_VERSION` in `@alchemy.run/cloudflare`). The first deploy with it upgrades the store it uses, for good: nothing downgrades a store, and an older Alchemy refuses a newer one. Write down the old and new store version in your list: compare `STATE_STORE_VERSION` in the old and new `@alchemy.run/cloudflare`, or read the "Updating Cloudflare State Store" line of the preview deploy.
+
+Pecia's stores are its own (AGENTS.md, "Alchemy state store"): `pecia-preview-state`, which the preview deploy in step 4 upgrades, and `pecia-state`, which CI's `task state:bootstrap` upgrades after the merge, before staging deploys. Upgrading them in the same pull request as the Alchemy update is a normal change, and you may merge it without asking Joe when all of these hold:
+
+- `packages/control-worker/alchemy.run.ts` gives each store a `workerName` other than `alchemy-state-store` and an `accountId`;
+- the root `AGENTS.md`, "Alchemy state store", says that no other project uses the stores;
+- every condition under "Merge" holds.
+
+Ask Joe before any deploy, preview included, that would upgrade a store when the store is `alchemy-state-store` or another project uses it, when the stack file does not set `accountId` on it, or when `AGENTS.md` does not say which stores pecia uses. Do not deploy before he answers.
+
+Once a store is upgraded, do not pin Alchemy back to get past a failure; fix pecia on the new version. Another open Dependabot pull request still on the old Alchemy can then not deploy or destroy its preview: rebase it onto main after this one merges (step 5).
 
 Write down, for each package, the old and new version, the changes that matter to pecia, and what you did about each. This list goes in your pull request comment and your answer.
 

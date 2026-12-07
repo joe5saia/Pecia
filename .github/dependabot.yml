@@ -25,7 +25,16 @@ updates:
       # releases. Move the range along when pecia moves to another beta.
       - dependency-name: typescript
         versions: [">7.1.0-beta <7.1.0-rc"]
+    # Dependabot puts a dependency in the first group it matches, so the alchemy
+    # groups come first.
     groups:
+      # alchemy and @alchemy.run/* must have the same exact version, so every
+      # update of them, of any type, arrives in one pull request.
+      alchemy:
+        patterns: [alchemy, "@alchemy.run/*"]
+      alchemy-security:
+        applies-to: security-updates
+        patterns: [alchemy, "@alchemy.run/*"]
       non-major:
         update-types: [minor, patch]
 

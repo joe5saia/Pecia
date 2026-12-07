@@ -34,6 +34,12 @@ vars:
 x-cloudflare-env: &cloudflare-env
   CLOUDFLARE_API_TOKEN: "{{.CLOUDFLARE_API_TOKEN | default .PECIA_CLOUDFLARE_API_TOKEN}}"
 
+# The same for the pr-<n> previews, whose state is in their own store,
+# pecia-preview-state (AGENTS.md, "Alchemy state store").
+x-preview-env: &preview-env
+  CLOUDFLARE_API_TOKEN: "{{.CLOUDFLARE_API_TOKEN | default .PECIA_CLOUDFLARE_API_TOKEN}}"
+  ALCHEMY_STATE_STORE: preview
+
 # The install's settings every Alchemy task needs; a stage's hostname is checked by its own task.
 x-install-settings: &install-settings
   vars: [CLOUDFLARE_ACCOUNT_ID, PECIA_ACCESS_TEAM, PECIA_IDP_TYPE, PECIA_PRINCIPALS]
@@ -199,7 +205,7 @@ tasks:
     dir: "{{.STACK_DIR}}"
     requires: *install-settings
     env: *cloudflare-env
-    cmd: PECIA_DOMAIN="{{if eq .STAGE "prod"}}{{.PROD_DOMAIN}}{{else if eq .STAGE "staging"}}{{.STAGING_DOMAIN}}{{end}}" pnpm exec alchemy plan --stage {{.STAGE}} --no-input
+    cmd: PECIA_DOMAIN="{{if eq .STAGE "prod"}}{{.PROD_DOMAIN}}{{else if eq .STAGE "staging"}}{{.STAGING_DOMAIN}}{{end}}" ALCHEMY_STATE_STORE={{if hasPrefix "pr-" .STAGE}}preview{{else}}main{{end}} pnpm exec alchemy plan --stage {{.STAGE}} --no-input
 
   # PULL_REQUEST only numbers the preview stage: a Dependabot pull request's
   # number, or any unused number. Other changes have no pull request; they are
@@ -210,7 +216,7 @@ tasks:
     requires:
       vars: [PULL_REQUEST, CLOUDFLARE_ACCOUNT_ID, PECIA_ACCESS_TEAM, PECIA_IDP_TYPE, PECIA_PRINCIPALS]
     dir: "{{.STACK_DIR}}"
-    env: *cloudflare-env
+    env: *preview-env
     cmd: pnpm exec alchemy deploy --stage pr-{{.PULL_REQUEST}} --yes --no-input
 
   destroy:preview:
@@ -218,8 +224,26 @@ tasks:
     requires:
       vars: [PULL_REQUEST, CLOUDFLARE_ACCOUNT_ID, PECIA_ACCESS_TEAM, PECIA_IDP_TYPE, PECIA_PRINCIPALS]
     dir: "{{.STACK_DIR}}"
-    env: *cloudflare-env
+    env: *preview-env
     cmd: pnpm exec alchemy destroy --stage pr-{{.PULL_REQUEST}} --yes --no-input
+
+  # Creates the store alchemy.run.ts configures, pinned to
+  # CLOUDFLARE_ACCOUNT_ID, or upgrades it to the Alchemy version in the
+  # lockfile; a store that is current is left as it is. CI runs it for
+  # pecia-state before it deploys, so no deploy creates or upgrades that store
+  # as a side effect. Never pass --backend: `--backend cloudflare` acts on the
+  # account's shared default store, not pecia's.
+  state:bootstrap:
+    desc: Provision or upgrade pecia's Alchemy state store, pecia-state (STORE=preview for pecia-preview-state)
+    vars:
+      STORE: '{{.STORE | default "main"}}'
+    dir: "{{.STACK_DIR}}"
+    requires:
+      vars: [CLOUDFLARE_ACCOUNT_ID]
+    env:
+      CLOUDFLARE_API_TOKEN: "{{.CLOUDFLARE_API_TOKEN | default .PECIA_CLOUDFLARE_API_TOKEN}}"
+      ALCHEMY_STATE_STORE: "{{.STORE}}"
+    cmd: pnpm exec alchemy state bootstrap --no-input
 
   deploy:staging:
     deps: [build:viewer]
@@ -258,7 +282,9 @@ tasks:
       mkdir -p -m 700 "$(dirname '{{.FILE}}')"
       rm -f '{{.FILE}}.new' && touch '{{.FILE}}.new' && chmod 600 '{{.FILE}}.new'
       # Without --reveal, alchemy masks the secret as the text `<redacted>`.
-      pnpm exec alchemy state read pecia/{{.STAGE}}/OrchestratorToken --reveal --no-input --log-level none |
+      # A preview's state is in the preview store (alchemy.run.ts).
+      ALCHEMY_STATE_STORE={{if hasPrefix "pr-" .STAGE}}preview{{else}}main{{end}} \
+        pnpm exec alchemy state read pecia/{{.STAGE}}/OrchestratorToken --reveal --no-input --log-level none |
         jq -er '"PECIA_ACCESS_CLIENT_ID=\(.attr.clientId)\nPECIA_ACCESS_CLIENT_SECRET=\(.attr.clientSecret.__redacted__)"' >'{{.FILE}}.new'
       mv '{{.FILE}}.new' '{{.FILE}}'
       echo "wrote {{.STAGE}}'s orchestrator token to {{.FILE}}"

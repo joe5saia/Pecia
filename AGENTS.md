@@ -59,6 +59,16 @@ The one exception is Dependabot: its pull requests are reviewed and merged by th
 - Do not print or commit a key or token, and do not write one into the wiki.
 - Do not disable a lint rule or weaken a check to get `task check` to pass.
 
+## Alchemy state store
+
+The standard is the `project-guides` wiki page `platforms/alchemy-state-store.md` (rules AS, AD, AM); this section is how pecia follows it.
+
+- Main store: the Worker `pecia-state`, for `staging`, `prod` and local development. Preview store: the Worker `pecia-preview-state`, for the `pr-<n>` stages. `packages/control-worker/alchemy.run.ts` picks the preview store when `ALCHEMY_STATE_STORE=preview`, which only the preview tasks set (`deploy:preview`, `destroy:preview`, and `plan` and `access:token` for a `pr-` stage); any other value than `main` or `preview` fails.
+- Account: both stores are pinned with `accountId` to the account in `CLOUDFLARE_ACCOUNT_ID`, read from the environment because nothing in the repository is specific to one install. A deploy goes to that same account, so credentials that reach another account fail instead of reading or creating a store there.
+- Provisioning: `task state:bootstrap` runs `alchemy state bootstrap` without `--backend` (with `--backend cloudflare` it would act on the account's shared default store). CI runs it before `deploy:staging`, so the main store is created or upgraded on its own step and not as a side effect of a deploy. The preview store is provisioned with `task state:bootstrap STORE=preview`; a preview deploy (`alchemy deploy --yes`) also creates or upgrades it.
+- No other project uses `pecia-state` or `pecia-preview-state`. Upgrading either store in the same change as an Alchemy update is therefore allowed without asking Joe (`reviewing-dependency-updates`). An upgrade is permanent: no Alchemy can downgrade a store, and an older Alchemy refuses a newer one, so never pin Alchemy back after one.
+- Do not change a store's `workerName` or `accountId` while it holds state; move the stages first (wiki rule AM-1). `pnpm exec alchemy state list pecia` (from `packages/control-worker`) lists the main store's stages; prefix it with `ALCHEMY_STATE_STORE=preview` for the previews'.
+
 ## Effect style
 
 The code follows the Effect v4 code style pages, starting at https://effect.website/docs/v4/code-style/guidelines. In this repository that means:

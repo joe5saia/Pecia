@@ -50,6 +50,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
+      # Provision or upgrade pecia-state, the store staging and prod share
+      # (AGENTS.md, "Alchemy state store"), on its own, so the deploys find it
+      # ready instead of creating or upgrading it.
+      - run: pnpm exec task state:bootstrap
       - run: pnpm exec task deploy:staging
       - run: pnpm exec task smoke STAGE=staging
 

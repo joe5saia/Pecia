@@ -18,7 +18,7 @@ Each stage (`staging` and `prod`) is its own set of Cloudflare resources, create
 | Access application | `pecia-<stage> mcp` | Lets the MCP and OAuth paths through, since those check their own tokens |
 | Service tokens | `pecia-<stage> orchestrator`, `pecia-<stage> sandbox` | How scripts and agent sandboxes get past Access |
 
-Alchemy keeps its state in a Worker called `pecia-state` in the same account. Your laptop and CI read and write the same state through it.
+Alchemy keeps its state in a Worker called `pecia-state` in the same account, and the state of the `pr-<n>` preview stages in a second one, `pecia-preview-state` (AGENTS.md, "Alchemy state store"). Your laptop and CI read and write the same state through them.
 
 You create four things by hand, once: the Workers Paid plan, a domain, a Zero Trust organization with a login method, and an API token. Everything else is created by the deploy.
 
@@ -144,11 +144,12 @@ I'd do the first deploy by hand. It's quicker to read an error in your terminal 
 
 ```sh
 export CLOUDFLARE_API_TOKEN=<the token from step 5>
+pnpm exec task state:bootstrap
 pnpm exec task deploy:staging
 pnpm exec task smoke STAGE=staging
 ```
 
-The first deploy also creates Alchemy's `pecia-state` Worker and its secrets. It prints the stage's `workers.dev` URL at the end.
+Run `pnpm exec task state:bootstrap` before it: it creates Alchemy's `pecia-state` Worker and its secrets in the account of `CLOUDFLARE_ACCOUNT_ID`. CI runs the same task before each deploy, and fails on a store that is missing without it. The deploy prints the stage's `workers.dev` URL at the end.
 
 `task smoke` checks that the stage is up and that the pieces are wired together:
 
