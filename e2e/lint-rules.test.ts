@@ -33,7 +33,8 @@ const lint = Effect.promise(
           try {
             output = JSON.parse(stdout);
           } catch {
-            return reject(new Error(`oxlint did not answer JSON: ${stderr}`));
+            reject(new Error(`oxlint did not answer JSON: ${stderr}`));
+            return;
           }
           const diagnostics = itemsOf(isRecord(output) ? output["diagnostics"] : undefined);
           resolve(
