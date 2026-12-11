@@ -8,13 +8,12 @@ import { useCallback, useDeferredValue, useEffect, useEffectEvent, useMemo, useR
 import type { FormEvent, ReactNode } from "react";
 import { publishEdit, readText, readTree, run, useRead } from "./api.ts";
 import type { Failure } from "./api.ts";
-import { FailureNote, resolved, SessionsNote, shortened, ThreadChoices, useKey } from "./Changes.tsx";
+import { FailureNote, publishedSha, resolved, SessionsNote, shortened, ThreadChoices, useKey } from "./Changes.tsx";
 import { draftKey, loadDraft, removeDraft, saveDraft } from "./drafts.ts";
 import { fenced, Markdown } from "./Markdown.tsx";
 import type { OutlineEntry } from "./Markdown.tsx";
 import { conflictsIn, labelled, markerFloor, mergeThree } from "./merge.ts";
-import { fatesOf } from "./repin.ts";
-import type { Fate } from "./repin.ts";
+import { Fate, fatesOf } from "./repin.ts";
 import { openDiff, openSource, replaceText, setMarkerFloor, setPassages, showOffset } from "./source.ts";
 
 // The editor on one page of main (docs/editing.md, "The editor"): its markdown
@@ -91,13 +90,11 @@ export const Editor = (props: EditorProps) => {
   const state = useRead(`edit:${ws}:${start.commit}:${start.hash ?? "new"}:${path}`, () =>
     start.hash === null ? Effect.succeed("") : readText(ws, start.commit, path),
   );
-  if (state._tag === "Loading") {
-    return <div className="loading">Loading…</div>;
-  }
-  if (state._tag === "Failed") {
-    return (
+  return Match.valueTags(state, {
+    Loading: () => <div className="loading">Loading…</div>,
+    Failed: ({ failure }) => (
       <div className="editor-failed">
-        <FailureNote failure={state.failure} draft />
+        <FailureNote failure={failure} draft />
         {start.draft !== undefined && (
           <button
             type="button"
@@ -110,11 +107,11 @@ export const Editor = (props: EditorProps) => {
           </button>
         )}
       </div>
-    );
-  }
-  return (
-    <Session {...props} start={{ commit: start.commit, hash: start.hash, text: state.value }} draft={start.draft} />
-  );
+    ),
+    Loaded: ({ value }) => (
+      <Session {...props} start={{ commit: start.commit, hash: start.hash, text: value }} draft={start.draft} />
+    ),
+  });
 };
 
 /** What the status line says about the draft. */
@@ -393,7 +390,7 @@ const Session = ({
     if (result.ok) {
       done.current = true;
       removeDraft(ws, path);
-      onClose(result.value.status === "published" ? result.value.sha : undefined);
+      onClose(publishedSha(result.value));
       return;
     }
     if (!Predicate.isTagged(result.error, "Conflict")) {
@@ -541,7 +538,7 @@ const Session = ({
 
 /** What the publish dialog says an edit does to a thread, beside the thread; nothing for one it leaves as it is. */
 const fateNote = (fate: Fate): ReactNode =>
-  Match.valueTags(fate, {
+  Fate.$match(fate, {
     Kept: () => undefined,
     Moved: ({ passage }) => (
       <>

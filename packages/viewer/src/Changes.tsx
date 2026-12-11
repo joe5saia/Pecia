@@ -1,11 +1,20 @@
 import { FilePath, IdempotencyKey, maxThreadChanges, maxUploadBytes } from "@pecia/wiki-api";
-import type { BlobSha, CommitSha, Thread, ThreadId, ThreadList, TreeResponse, WorkspaceName } from "@pecia/wiki-api";
+import type {
+  BlobSha,
+  CommitSha,
+  EditResponse,
+  Thread,
+  ThreadId,
+  ThreadList,
+  TreeResponse,
+  WorkspaceName,
+} from "@pecia/wiki-api";
+import * as Match from "effect/Match";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { pageSessions, publishEdit, readBytes, readTree, run, uploadFile, useRead } from "./api.ts";
-import type { Failure } from "./api.ts";
+import { Failure, pageSessions, publishEdit, readBytes, readTree, run, uploadFile, useRead } from "./api.ts";
 import { directoryOf } from "./paths.ts";
 import { timeAgo } from "./time.ts";
 
@@ -24,18 +33,30 @@ export const FailureNote = ({
   /** Whether a draft is open, which the person should know is kept. */
   readonly draft?: boolean;
 }) =>
-  failure._tag === "LoggedOut" ? (
-    <p className="problem" role="alert">
-      <strong>Your sign-in has expired.</strong> {draft && "Your draft is kept in this browser. "}
-      <a href={globalThis.location.href}>Sign in again</a>
-    </p>
-  ) : (
-    <p className="problem" role="alert">
-      {failure.message}
-    </p>
-  );
+  Failure.$match(failure, {
+    LoggedOut: () => (
+      <p className="problem" role="alert">
+        <strong>Your sign-in has expired.</strong> {draft && "Your draft is kept in this browser. "}
+        <a href={globalThis.location.href}>Sign in again</a>
+      </p>
+    ),
+    Failed: ({ message }) => (
+      <p className="problem" role="alert">
+        {message}
+      </p>
+    ),
+  });
 
-const failed = (message: string): Failure => ({ _tag: "Failed", message });
+const failed = (message: string): Failure => Failure.Failed({ message });
+
+/** The commit an edit made, or `undefined` when it changed nothing. */
+export const publishedSha = (response: EditResponse): CommitSha | undefined =>
+  Match.value(response).pipe(
+    Match.discriminatorsExhaustive("status")({
+      published: ({ sha }) => sha,
+      unchanged: () => undefined,
+    }),
+  );
 
 /** Why no file can be put at `path`, or `undefined` if one can: `paths` are the files main has. */
 export const placeProblem = (path: string, paths: ReadonlyArray<string>): string | undefined => {
@@ -252,7 +273,7 @@ export const RenameDialog = ({
     );
     setBusy(false);
     if (result.ok) {
-      onDone(result.value.status === "published" ? result.value.sha : undefined, target);
+      onDone(publishedSha(result.value), target);
       return;
     }
     setProblem(failureOf(result));
@@ -326,7 +347,7 @@ export const DeleteDialog = ({
     );
     setBusy(false);
     if (result.ok) {
-      onDone(result.value.status === "published" ? result.value.sha : undefined);
+      onDone(publishedSha(result.value));
       return;
     }
     setProblem(failureOf(result));
@@ -370,6 +391,17 @@ const tooLarge = (bytes: number): Failure =>
   failed(`This file is ${mib(bytes)} MiB. The most a file may be here is ${mib(maxUploadBytes)} MiB.`);
 
 /** "Upload file" in the file tree: a file of any kind, such as an image, committed at a path of main. */
+/** Why an upload failed: an expired sign-in, or the reason shown as a note under the form. */
+const uploadProblem = (problem: Failure): ReactNode =>
+  Failure.$match(problem, {
+    LoggedOut: () => <FailureNote failure={problem} />,
+    Failed: ({ message }) => (
+      <p className="note" role="alert">
+        {message}
+      </p>
+    ),
+  });
+
 export const UploadFile = ({
   ws,
   beside,
@@ -444,7 +476,7 @@ export const UploadFile = ({
     setBusy(false);
     if (result.ok) {
       close();
-      onDone(result.value.status === "published" ? result.value.sha : undefined, target);
+      onDone(publishedSha(result.value), target);
       return;
     }
     setProblem(failureOf(result));
@@ -484,14 +516,7 @@ export const UploadFile = ({
         />
       </label>
       {existing !== undefined && <p className="note">A file is at this path. Uploading replaces it.</p>}
-      {problem !== undefined &&
-        (problem._tag === "LoggedOut" ? (
-          <FailureNote failure={problem} />
-        ) : (
-          <p className="note" role="alert">
-            {problem.message}
-          </p>
-        ))}
+      {problem !== undefined && uploadProblem(problem)}
       <div className="actions">
         <button type="button" className="quiet" onClick={close} disabled={busy}>
           Cancel
@@ -566,7 +591,7 @@ export const RestoreDialog = ({
     if (!result.ok) {
       return failureOf(result);
     }
-    return { sha: result.value.status === "published" ? result.value.sha : undefined };
+    return { sha: publishedSha(result.value) };
   };
   const restore = async () => {
     setBusy(true);

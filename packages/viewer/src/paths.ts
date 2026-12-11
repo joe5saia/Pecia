@@ -1,12 +1,16 @@
+import * as Data from "effect/Data";
+
 // Paths in a wiki and the links between its pages. A page's links are
 // relative to the page, as on GitHub, so the wiki reads the same in a git
 // checkout as in the viewer.
 
 /** Where a link in a page goes. */
-export type Target =
-  | { readonly _tag: "External"; readonly href: string }
-  | { readonly _tag: "Anchor"; readonly hash: string }
-  | { readonly _tag: "File"; readonly path: string; readonly hash: string };
+export type Target = Data.TaggedEnum<{
+  External: { readonly href: string };
+  Anchor: { readonly hash: string };
+  File: { readonly path: string; readonly hash: string };
+}>;
+export const Target = Data.taggedEnum<Target>();
 
 const hasScheme = /^[a-z][a-z0-9+.-]*:/i;
 

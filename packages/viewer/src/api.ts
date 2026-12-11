@@ -12,6 +12,7 @@ import type {
   UploadQuery,
   WorkspaceName,
 } from "@pecia/wiki-api";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -31,10 +32,17 @@ const runtime = ManagedRuntime.make(FetchHttpClient.layer);
 
 const client = HttpApiClient.make(WikiApi, { baseUrl: globalThis.location.origin });
 
+/** Run `effect` in the background, such as a timer of the page's socket. The answer stops it. */
+export const runInBackground = <A, E>(effect: Effect.Effect<A, E>): (() => void) => {
+  const interrupt = runtime.runCallback(effect);
+  return () => interrupt();
+};
+
 type Call<A, E> = Effect.Effect<A, E, HttpClient.HttpClient>;
 
 /** What a failed call shows: whether to sign in again, or what went wrong. */
-export type Failure = { readonly _tag: "LoggedOut" } | { readonly _tag: "Failed"; readonly message: string };
+export type Failure = Data.TaggedEnum<{ LoggedOut: {}; Failed: { readonly message: string } }>;
+export const Failure = Data.taggedEnum<Failure>();
 
 const failureOf = (error: unknown): Failure => {
   if (Predicate.isTagged(error, "Unauthorized")) {
@@ -63,10 +71,11 @@ export const run = async <A, E>(
   };
 };
 
-export type ReadState<A> =
-  | { readonly _tag: "Loading" }
-  | { readonly _tag: "Loaded"; readonly value: A }
-  | { readonly _tag: "Failed"; readonly failure: Failure };
+export type ReadState<A> = Data.TaggedEnum<{
+  Loading: {};
+  Loaded: { readonly value: A };
+  Failed: { readonly failure: Failure };
+}>;
 
 /**
  * The answer of `call`, read again when `key` changes. When `refresh` changes it is read again in
@@ -169,7 +178,11 @@ export const readTree = (ws: WorkspaceName, ref: Ref) =>
  * The files at `ref`. For main, the files of `pinned` while a read of main does not yet answer a
  * commit that has it: `pinned` is the commit of the reader's own change, which they see at once.
  */
-export const readWiki = Effect.fnUntraced(function* (ws: WorkspaceName, ref: Ref, pinned: CommitSha | undefined) {
+export const readWiki = Effect.fn("api.readWiki")(function* (
+  ws: WorkspaceName,
+  ref: Ref,
+  pinned: CommitSha | undefined,
+) {
   const tree = yield* readTree(ws, ref);
   if (ref !== "main") {
     return tree;

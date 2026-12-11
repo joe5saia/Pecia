@@ -1,7 +1,12 @@
 import type { WorkspaceName } from "@pecia/wiki-api";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
+import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import { useEffect, useState } from "react";
-import { isSignedIn } from "./api.ts";
+import { isSignedIn, runInBackground } from "./api.ts";
 
 // Live updates (docs/viewer.md, "Live updates"). A wiki's page keeps a
 // WebSocket to the wiki's Durable Object, which says when main moved or a
@@ -27,7 +32,11 @@ const deadAfter = 75_000;
 const connectTimeout = 15_000;
 /** Coming back fires focus, visibilitychange and pageshow together: one read again is enough. */
 const catchUpGap = 2000;
-const maxBackoff = 30_000;
+/** The pause before connecting again, longer after each failure up to 30 seconds, jittered so tabs spread out. */
+const reconnectBackoff = Schedule.exponential("1 second").pipe(
+  Schedule.jittered,
+  Schedule.modifyDelay(({ duration }) => Effect.succeed(Duration.min(duration, Duration.seconds(30)))),
+);
 
 /** The changes of wiki `ws`, or with no `ws` only the reader coming back to the tab. */
 export const useLive = (ws: WorkspaceName | undefined): Live => {
@@ -35,10 +44,11 @@ export const useLive = (ws: WorkspaceName | undefined): Live => {
   useEffect(() => {
     let socket: WebSocket | undefined;
     let stopped = false;
-    let failures = 0;
+    /** The pauses of the current run of failed connects; a socket that opens starts a new run. */
+    let backoff: ((input: unknown) => Effect.Effect<unknown, unknown>) | undefined;
     let heardAt = Date.now();
     let caughtUpAt = Date.now();
-    let retry: ReturnType<typeof setTimeout> | undefined;
+    let retry: (() => void) | undefined;
     let expiry: ReturnType<typeof setTimeout> | undefined;
 
     const bump = (main: number, comments: number) =>
@@ -96,7 +106,7 @@ export const useLive = (ws: WorkspaceName | undefined): Live => {
       heardAt = Date.now();
       current.addEventListener("open", () => {
         isOpen = true;
-        failures = 0;
+        backoff = undefined;
         heardAt = Date.now();
         setSignedOut(false);
         // Whatever changed before the socket opened, since the page was read or the last one closed, was not told to it.
@@ -129,12 +139,15 @@ export const useLive = (ws: WorkspaceName | undefined): Live => {
       if (stopped || ws === undefined || retry !== undefined || document.visibilityState === "hidden") {
         return;
       }
-      const delay = Math.min(maxBackoff, 1000 * 2 ** failures) * (0.5 + Math.random() / 2);
-      failures += 1;
-      retry = setTimeout(() => {
-        retry = undefined;
-        connect();
-      }, delay);
+      retry = runInBackground(
+        Effect.gen(function* () {
+          backoff ??= yield* Schedule.toStepWithSleep(reconnectBackoff);
+          // `reconnectBackoff` never ends, so its step never halts.
+          yield* Effect.orDie(backoff(undefined));
+          retry = undefined;
+          connect();
+        }),
+      );
     };
     const isDead = () =>
       (socket?.readyState === WebSocket.OPEN && Date.now() - heardAt > deadAfter) ||
@@ -148,20 +161,23 @@ export const useLive = (ws: WorkspaceName | undefined): Live => {
         drop();
       }
       if (socket === undefined) {
-        clearTimeout(retry);
+        retry?.();
         retry = undefined;
-        failures = 0;
+        backoff = undefined;
         connect();
       }
     };
-    const ping = setInterval(() => {
+    const tick = Effect.sync(() => {
       if (isDead()) {
         drop();
         connect();
       } else if (socket?.readyState === WebSocket.OPEN) {
         socket.send("ping");
       }
-    }, pingEvery);
+    });
+    const stopPing = runInBackground(
+      Effect.andThen(Effect.sleep(pingEvery), Effect.repeat(tick, Schedule.spaced(pingEvery))),
+    );
 
     connect();
     const events = ["focus", "pageshow", "online"] as const;
@@ -172,8 +188,8 @@ export const useLive = (ws: WorkspaceName | undefined): Live => {
     return () => {
       stopped = true;
       drop();
-      clearTimeout(retry);
-      clearInterval(ping);
+      retry?.();
+      stopPing();
       for (const name of events) {
         globalThis.removeEventListener(name, returned);
       }
@@ -183,26 +199,14 @@ export const useLive = (ws: WorkspaceName | undefined): Live => {
   return live;
 };
 
-type Signal =
-  | { readonly kind: "main" }
-  | { readonly kind: "comments" }
-  | { readonly kind: "hello"; readonly expiresAt: number };
+/** What the wiki's object sends on a reader's socket (`Signal` in the Control Worker's `WorkspaceObject.ts`). */
+const Signal = Schema.Union([
+  Schema.Struct({ kind: Schema.tag("main") }),
+  Schema.Struct({ kind: Schema.tag("comments") }),
+  Schema.Struct({ kind: Schema.tag("hello"), expiresAt: Schema.Number }),
+]).pipe(Schema.toTaggedUnion("kind"));
+type Signal = typeof Signal.Type;
 
 /** What the object sent, or `undefined` for anything this viewer does not know. */
-const signalOf = (data: string): Signal | undefined => {
-  try {
-    const value: unknown = JSON.parse(data);
-    if (typeof value !== "object" || value === null || !("kind" in value)) {
-      return undefined;
-    }
-    if (value.kind === "main" || value.kind === "comments") {
-      return { kind: value.kind };
-    }
-    if (value.kind === "hello" && "expiresAt" in value && typeof value.expiresAt === "number") {
-      return { kind: "hello", expiresAt: value.expiresAt };
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-};
+const signalOf = (data: string): Signal | undefined =>
+  Option.getOrUndefined(Schema.decodeUnknownOption(Schema.fromJsonString(Signal))(data));

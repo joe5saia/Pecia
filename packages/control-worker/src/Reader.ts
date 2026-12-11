@@ -1,5 +1,6 @@
 import { FilePath, NotFound, WorkspaceName } from "@pecia/wiki-api";
 import type {
+  BlobSha,
   ArtifactsUnavailable,
   FileEntry,
   HistoryResponse,
@@ -9,6 +10,7 @@ import type {
 } from "@pecia/wiki-api";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Match from "effect/Match";
 import * as Schema from "effect/Schema";
 import { Repos } from "./Repos.ts";
 import type { TreeSha } from "./Repos.ts";
@@ -60,18 +62,22 @@ export const make: Effect.Effect<Reader, never, Repos> = Effect.gen(function* ()
         entries,
         (entry): Effect.Effect<ReadonlyArray<FileEntry>, ArtifactsUnavailable> => {
           const path = FilePath.make(`${prefix}${entry.name}`);
-          if (entry.type === "tree") {
-            return walk(ws, entry.sha, `${path}/`, budget);
-          }
-          if (entry.type !== "blob" && entry.type !== "exec") {
-            return Effect.succeed([]);
-          }
-          if (budget.remaining === 0) {
-            budget.truncated = true;
-            return Effect.succeed([]);
-          }
-          budget.remaining--;
-          return Effect.succeed([{ path, sha: entry.sha }]);
+          const file = (sha: BlobSha): ReadonlyArray<FileEntry> => {
+            if (budget.remaining === 0) {
+              budget.truncated = true;
+              return [];
+            }
+            budget.remaining--;
+            return [{ path, sha }];
+          };
+          return Match.value(entry).pipe(
+            Match.withReturnType<Effect.Effect<ReadonlyArray<FileEntry>, ArtifactsUnavailable>>(),
+            Match.when({ type: "tree" }, (tree) => walk(ws, tree.sha, `${path}/`, budget)),
+            Match.when({ type: Match.is("blob", "exec") }, (content) => Effect.succeed(file(content.sha))),
+            // A symlink and a submodule are not pages.
+            Match.when({ type: Match.is("symlink", "gitlink") }, () => Effect.succeed([])),
+            Match.exhaustive,
+          );
         },
         { concurrency: treeConcurrency },
       );
@@ -80,7 +86,7 @@ export const make: Effect.Effect<Reader, never, Repos> = Effect.gen(function* ()
   );
 
   /** The commit `ref` names in the workspace's main repo. */
-  const commitOf = Effect.fnUntraced(function* (ws: WorkspaceName, ref: Ref) {
+  const commitOf = Effect.fn("Reader.commitOf")(function* (ws: WorkspaceName, ref: Ref) {
     const [commit] = yield* repos.log(ws, { ref, limit: 1 });
     if (commit !== undefined) {
       return commit;
@@ -89,7 +95,7 @@ export const make: Effect.Effect<Reader, never, Repos> = Effect.gen(function* ()
     return yield* new NotFound(ref === "main" ? { resource: "workspace", id: ws } : { resource: "commit", id: ref });
   });
 
-  return {
+  return Readers.of({
     listWorkspaces: () =>
       Effect.map(repos.list(), (all) =>
         all
@@ -125,5 +131,5 @@ export const make: Effect.Effect<Reader, never, Repos> = Effect.gen(function* ()
       }
       return commits.map(({ sha, message, author, committedAt }) => ({ sha, message, author, committedAt }));
     }),
-  };
+  });
 });

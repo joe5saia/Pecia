@@ -35,14 +35,12 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpApiError from "effect/http-api/HttpApiError";
 import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware";
 import * as Layer from "effect/Layer";
-import * as Match from "effect/Match";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import { Access } from "./Access.ts";
-import type { Caller } from "./Access.ts";
+import { Access, Caller } from "./Access.ts";
 import { Principals } from "./Principals.ts";
 import { Readers } from "./Reader.ts";
-import type { Workspace } from "./Workspace.ts";
+import type { WorkspaceService } from "./Workspace.ts";
 
 // The Control Worker's HTTP API over a set of workspaces (docs/mvp.md,
 // "Control Worker API"). It checks the caller's credential and passes each call
@@ -52,7 +50,7 @@ import type { Workspace } from "./Workspace.ts";
 
 /** A workspace as the API reaches it: besides its own errors, any call can find the workspace unavailable. */
 export type RemoteWorkspace = {
-  readonly [Method in Exclude<keyof Workspace, "sweep">]: Workspace[Method] extends (
+  readonly [Method in Exclude<keyof WorkspaceService, "sweep">]: WorkspaceService[Method] extends (
     ...args: infer Args
   ) => Effect.Effect<infer A, infer E>
     ? (...args: Args) => Effect.Effect<A, E | WorkspaceUnavailable>
@@ -77,7 +75,7 @@ export class StageOrigin extends Context.Service<StageOrigin, string>()("pecia/S
  * land anything through a session.
  */
 const editorOf = (caller: Caller, principals: Principals["Service"]): PrincipalId | undefined =>
-  Match.valueTags(caller, {
+  Caller.$match(caller, {
     Person: ({ email }) => principals.byEmail(email)?.id,
     Orchestrator: () => orchestratorEditor,
     Sandbox: () => undefined,
@@ -137,7 +135,7 @@ const ReaderAuthLive = Layer.effect(
 
 /** The name a caller's comments go under, if it may read: a person's email, or `orchestrator` for a script. */
 const readerOf = (caller: Caller): string | undefined =>
-  Match.valueTags(caller, {
+  Caller.$match(caller, {
     Person: ({ email }) => email,
     // A script with the orchestrator token reads, and comments as the orchestrator.
     Orchestrator: () => "orchestrator",
@@ -209,17 +207,16 @@ const SandboxLive = HttpApiBuilder.group(WikiApi, "sandbox", (handlers) =>
   Effect.gen(function* () {
     const workspaces = yield* Workspaces;
     /** Run `call` on the session's workspace as the session's agent, once the session key is checked. */
-    const asAgent = <A, E>(
+    const asAgent = Effect.fn("Handlers.asAgent")(function* <A, E>(
       sessionId: SessionId,
       call: (workspace: RemoteWorkspace, author: Author, name: WorkspaceName) => Effect.Effect<A, E>,
-    ) =>
-      Effect.flatMap(SessionKey, (key) => {
-        const name = workspaceOfSession(sessionId);
-        const workspace = workspaces.get(name);
-        return Effect.flatMap(workspace.sessionAuthor(sessionId, Redacted.value(key)), (author) =>
-          call(workspace, author, name),
-        );
-      });
+    ) {
+      const key = yield* SessionKey;
+      const name = workspaceOfSession(sessionId);
+      const workspace = workspaces.get(name);
+      const author = yield* workspace.sessionAuthor(sessionId, Redacted.value(key));
+      return yield* call(workspace, author, name);
+    });
     return handlers
       .handle("mintTokens", ({ params }) =>
         Effect.flatMap(SessionKey, (key) =>

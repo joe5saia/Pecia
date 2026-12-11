@@ -1,7 +1,6 @@
-import { codePointIndex, locate, unitIndex } from "@pecia/wiki-api";
+import { Author, codePointIndex, locate, unitIndex } from "@pecia/wiki-api";
 import type {
   AnchorRequest,
-  Author,
   Comment,
   CommitSha,
   Located,
@@ -10,11 +9,11 @@ import type {
   ThreadList,
   WorkspaceName,
 } from "@pecia/wiki-api";
+import * as Data from "effect/Data";
 import type * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
-import * as Match from "effect/Match";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import {
   createThread,
   currentReader,
@@ -25,7 +24,7 @@ import {
   run,
   setThreadState,
 } from "./api.ts";
-import type { Failure } from "./api.ts";
+import { Failure } from "./api.ts";
 import type { Page } from "./Markdown.tsx";
 import { timeAgo } from "./time.ts";
 
@@ -44,16 +43,24 @@ interface Placed {
 }
 
 /** What a new comment is on. */
-type Draft =
-  | { readonly _tag: "Page" }
-  | {
-      readonly _tag: "Passage";
-      /** The commit of the text `start` and `end` count in, which the anchor names. */
-      readonly at: CommitSha;
-      readonly start: number;
-      readonly end: number;
-      readonly quote: string;
-    };
+type Draft = Data.TaggedEnum<{
+  Page: {};
+  Passage: {
+    /** The commit of the text `start` and `end` count in, which the anchor names. */
+    readonly at: CommitSha;
+    readonly start: number;
+    readonly end: number;
+    readonly quote: string;
+  };
+}>;
+const Draft = Data.taggedEnum<Draft>();
+
+/** What a new comment is on, above its composer. */
+const draftScope = (draft: Draft): ReactNode =>
+  Draft.$match(draft, {
+    Passage: ({ quote }) => <blockquote>{quote}</blockquote>,
+    Page: () => <p className="scope">On the whole page</p>,
+  });
 
 const escapeRegExp = (text: string): string => text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 
@@ -174,13 +181,13 @@ const selectedPassage = (
 const order = (item: Placed) => (item.outdated ? Infinity : (item.located?.start ?? -1));
 
 const authorName = (author: Author): string =>
-  Match.valueTags(author, {
+  Author.match(author, {
     Person: ({ name }) => name,
     Agent: ({ agent, model }) => `${agent.split(" ")[0] ?? agent} · ${model}`,
   });
 
 const kindOf = (author: Author): string =>
-  Match.valueTags(author, {
+  Author.match(author, {
     Person: () => "person",
     Agent: () => "agent",
   });
@@ -444,6 +451,8 @@ export const Comments = ({
   useEffect(() => {
     const readReader = async () => {
       const result = await run(currentReader());
+      // The reader's name only marks their own comments as editable. Without it the column still reads and
+      // writes threads, and a failed call there shows its own error, so this one is not shown.
       if (result.ok) {
         setReader(result.value.name);
       }
@@ -629,9 +638,10 @@ export const Comments = ({
       </div>
       {problem !== undefined && (
         <p className="problem" role="alert">
-          {problem._tag === "LoggedOut"
-            ? "Your sign-in has expired: reload the page to sign in again."
-            : problem.message}
+          {Failure.$match(problem, {
+            LoggedOut: () => "Your sign-in has expired: reload the page to sign in again.",
+            Failed: ({ message }) => message,
+          })}
         </p>
       )}
       {draft === undefined ? (
@@ -657,21 +667,17 @@ export const Comments = ({
         </div>
       ) : (
         <div className="draft">
-          {draft._tag === "Passage" ? (
-            <blockquote>{draft.quote}</blockquote>
-          ) : (
-            <p className="scope">On the whole page</p>
-          )}
+          {draftScope(draft)}
           <Composer
             label="Comment"
             placeholder="Write a comment…"
             focus
             onCancel={() => setDraft(undefined)}
             onSubmit={async (body) => {
-              const anchor: AnchorRequest | undefined =
-                draft._tag === "Passage"
-                  ? { _tag: "Range", ref: draft.at, start: draft.start, end: draft.end }
-                  : undefined;
+              const anchor = Draft.$match(draft, {
+                Passage: ({ at, start, end }): AnchorRequest | undefined => ({ _tag: "Range", ref: at, start, end }),
+                Page: () => undefined,
+              });
               const ok = await mutate(
                 createThread(page.ws, { path: page.path, body, ...(anchor === undefined ? {} : { anchor }) }),
               );

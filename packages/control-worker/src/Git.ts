@@ -1,9 +1,11 @@
 import { CommitSha, ForkTooLarge, PageRefused, tokenSecret } from "@pecia/wiki-api";
 import type { RemoteUrl } from "@pecia/wiki-api";
 import * as Data from "effect/Data";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as git from "isomorphic-git";
 import http from "isomorphic-git/http/web";
 import * as Edit from "./Edit.ts";
@@ -17,20 +19,28 @@ import * as SmartHttp from "./SmartHttp.ts";
 // SmartHttp.ts; isomorphic-git, over an in-memory filesystem, reads those
 // commits and writes the first commit and the notes.
 
-export class GitError extends Data.TaggedError("GitError")<{
-  readonly operation: string;
-  readonly cause: unknown;
-}> {
+export class GitError extends Schema.TaggedError<GitError>()("GitError", {
+  operation: Schema.String,
+  cause: Schema.Defect(),
+}) {
   override get message() {
     return `git ${this.operation} failed: ${describe(this.cause)}`;
   }
 }
 
 /** The remote refused to move `ref`: the push is not a fast-forward. */
-class PushRejected extends Data.TaggedError("PushRejected")<{ readonly ref: string }> {}
+class PushRejected extends Schema.TaggedError<PushRejected>()("PushRejected", { ref: Schema.String }) {
+  override get message() {
+    return `the remote refused to move ${this.ref}: the push is not a fast-forward`;
+  }
+}
 
 /** The remote has no `ref`. */
-class RefNotFound extends Data.TaggedError("RefNotFound")<{ readonly ref: string }> {}
+class RefNotFound extends Schema.TaggedError<RefNotFound>()("RefNotFound", { ref: Schema.String }) {
+  override get message() {
+    return `the remote has no ${this.ref}`;
+  }
+}
 
 const describe = (cause: unknown): string => {
   if (typeof cause === "string") {
@@ -57,13 +67,14 @@ export interface Fetched {
   readonly inflatedBytes: number;
 }
 
-export type LandOutcome =
-  | { readonly _tag: "Landed"; readonly sha: CommitSha; readonly fetched: Fetched }
+export type LandOutcome = Data.TaggedEnum<{
+  Landed: { readonly sha: CommitSha; readonly fetched: Fetched };
   /** `fetched` is `undefined` when the fork does not have main's head: then nothing is fetched to find out. */
-  | { readonly _tag: "Behind"; readonly fetched: Fetched | undefined }
-  | { readonly _tag: "NothingToLand" }
+  Behind: { readonly fetched: Fetched | undefined };
+  NothingToLand: {};
   /** The fork's head is not the one the caller named: it pushed again after it looked. */
-  | { readonly _tag: "ForkMoved"; readonly head: CommitSha };
+  ForkMoved: { readonly head: CommitSha };
+}>;
 
 const dir = "/repo";
 const notesRef = "refs/notes/commits";
@@ -71,15 +82,15 @@ const service = { name: "pecia", email: "pecia@users.noreply.github.com" };
 
 /** Git Basic auth: any username, and the token's secret as the password. */
 const username = "x";
-const password = (remote: Remote): string => tokenSecret(Redacted.value(remote.token));
+const password = (remote: Remote): Redacted.Redacted => tokenSecret(remote.token);
 
 /** The credentials as isomorphic-git's `onAuth` takes them, which is in the clear. */
-const auth = (remote: Remote) => ({ username, password: password(remote) });
+const auth = (remote: Remote) => ({ username, password: Redacted.value(password(remote)) });
 
 const endpoint = (remote: Remote): SmartHttp.Endpoint => ({
   url: remote.url,
   username,
-  password: Redacted.make(password(remote)),
+  password: password(remote),
 });
 
 /** Make one of the land's own git calls, reporting its failure as a `GitError`. */
@@ -143,7 +154,7 @@ const limitedFs = (limits: LandLimits, onFits: (fetched: Fetched) => void): Memo
       if (!path.endsWith(".pack")) {
         return;
       }
-      Match.valueTags(Pack.measure(data, limits), {
+      Pack.PackSize.$match(Pack.measure(data, limits), {
         Fits: ({ objects, inflatedBytes }) => onFits({ packBytes: data.byteLength, objects, inflatedBytes }),
         Exceeds: ({ limit }) => {
           throw tooLarge(limits, limit);
@@ -328,11 +339,10 @@ export const land = Effect.fn("Git.land")(function* (options: {
 }): Effect.fn.Return<LandOutcome, ForkTooLarge | PageRefused | GitError> {
   const { fork, main, mainHead, limits } = options;
   // Land the head the fork has now: the agent may have pushed again since the caller looked.
-  const forkHead = yield* smart(SmartHttp.advertised(endpoint(fork), "refs/heads/main"));
-  if (forkHead === undefined) {
+  const head = yield* smart(SmartHttp.advertised(endpoint(fork), "refs/heads/main"));
+  if (head === undefined) {
     return yield* new GitError({ operation: "fetch fork", cause: "the fork has no main branch" });
   }
-  const head = CommitSha.make(forkHead);
   if (options.expectedForkHead !== undefined && head !== options.expectedForkHead) {
     return { _tag: "ForkMoved", head };
   }
@@ -343,14 +353,15 @@ export const land = Effect.fn("Git.land")(function* (options: {
   const fetched = yield* smart(
     SmartHttp.fetchPack(endpoint(fork), { want: head, have: mainHead, maxBytes: limits.transferBytes }),
   );
-  // A fork without main's head has not merged it. Its whole history is not downloaded to find that out.
-  if (fetched._tag === "NoCommonCommit") {
+  const pack = yield* SmartHttp.FetchedPack.$match(fetched, {
+    Pack: (got) => Effect.succeed(got.pack),
+    // A fork without main's head has not merged it. Its whole history is not downloaded to find that out.
+    NoCommonCommit: () => Effect.succeed(undefined),
+    TooLarge: () => Effect.fail(tooLarge(limits, "transferBytes")),
+  });
+  if (pack === undefined) {
     return { _tag: "Behind", fetched: undefined };
   }
-  if (fetched._tag === "TooLarge") {
-    return yield* tooLarge(limits, "transferBytes");
-  }
-  const { pack } = fetched;
 
   const packs: Array<Fetched> = [];
   const fs = limitedFs(limits, (admitted) => void packs.push(admitted));
@@ -404,21 +415,13 @@ export const land = Effect.fn("Git.land")(function* (options: {
  */
 export type NewTree = ReadonlyArray<NewEntry>;
 
-export type NewEntry =
-  | { readonly _tag: "Kept"; readonly entry: TreeEntry }
-  | {
-      readonly _tag: "File";
-      readonly name: string;
-      readonly executable: boolean;
-      readonly content: Uint8Array<ArrayBuffer>;
-    }
+export type NewEntry = Data.TaggedEnum<{
+  Kept: { readonly entry: TreeEntry };
+  File: { readonly name: string; readonly executable: boolean; readonly content: Uint8Array<ArrayBuffer> };
   /** `from` is the directory as main has it, or `undefined` for one the edit makes. */
-  | {
-      readonly _tag: "Directory";
-      readonly name: string;
-      readonly entries: NewTree;
-      readonly from: ReadTree | undefined;
-    };
+  Directory: { readonly name: string; readonly entries: NewTree; readonly from: ReadTree | undefined };
+}>;
+export const NewEntry = Data.taggedEnum<NewEntry>();
 
 /** A directory of main as the service read it: its hash and its entries. */
 export interface ReadTree {
@@ -433,21 +436,25 @@ export interface Signature {
 }
 
 /** The commit of an edit, before it is pushed. */
-export type BuiltCommit =
+export type BuiltCommit = Data.TaggedEnum<{
   /** `pack` holds the new files, their directories and the commit. */
-  | { readonly _tag: "Built"; readonly sha: CommitSha; readonly pack: Uint8Array<ArrayBuffer> }
+  Built: { readonly sha: CommitSha; readonly pack: Uint8Array<ArrayBuffer> };
   /** The new tree is the tree `parent` already has. There is nothing to commit. */
-  | { readonly _tag: "Unchanged" }
+  Unchanged: {};
   /**
    * The directory at `directory` (`""` for the root) does not write back to the hash main has for it,
    * so what was read of it is not all there is: a name that is not UTF-8, for one. Nothing was built.
    */
-  | { readonly _tag: "Unreadable"; readonly directory: string };
+  Unreadable: { readonly directory: string };
+}>;
+export const BuiltCommit = Data.taggedEnum<BuiltCommit>();
 
-export type PushedCommit =
-  | { readonly _tag: "Committed" }
+export type PushedCommit = Data.TaggedEnum<{
+  Committed: {};
   /** Main is not at `parent`: something other than this service moved it. */
-  | { readonly _tag: "Rejected"; readonly reason: string };
+  Rejected: { readonly reason: string };
+}>;
+export const PushedCommit = Data.taggedEnum<PushedCommit>();
 
 /** A tree entry's mode, as git writes it, and the kind of object its hash names. */
 const gitEntry = (type: TreeEntry["type"]) =>
@@ -499,7 +506,7 @@ const unreadable = async (
 const writeNewTree = async (fs: MemoryFs, tree: NewTree, written: Array<string>): Promise<string> => {
   const entries = await Promise.all(
     tree.map((entry) =>
-      Match.valueTags(entry, {
+      NewEntry.$match(entry, {
         Kept: ({ entry: kept }) => Promise.resolve(keptEntry(kept)),
         Directory: async ({ name, entries: below }) => {
           const oid = await writeNewTree(fs, below, written);
@@ -534,8 +541,8 @@ export const buildCommit = Effect.fn("Git.buildCommit")(function* (options: {
   readonly tree: NewTree;
   readonly author: Signature;
   readonly message: string;
-  /** When the commit is made, in seconds since the epoch. */
-  readonly at: number;
+  /** When the commit is made. */
+  readonly at: DateTime.DateTime;
 }): Effect.fn.Return<BuiltCommit, GitError> {
   const { parent, root, author, at } = options;
   const fs = new MemoryFs();
@@ -549,7 +556,9 @@ export const buildCommit = Effect.fn("Git.buildCommit")(function* (options: {
   if (tree === root.sha) {
     return { _tag: "Unchanged" };
   }
-  const signed = (who: Signature) => ({ ...who, timestamp: at, timezoneOffset: 0 });
+  // isomorphic-git takes the time in whole seconds since the epoch.
+  const timestamp = Math.floor(DateTime.toEpochMillis(at) / 1000);
+  const signed = (who: Signature) => ({ ...who, timestamp, timezoneOffset: 0 });
   const commit = yield* attempt("write commit", () =>
     git.writeCommit({
       fs,
@@ -583,7 +592,7 @@ export const pushCommit = Effect.fn("Git.pushCommit")(function* (
   const pushed = yield* smart(
     SmartHttp.pushPack(endpoint(main), { ref: "refs/heads/main", from: parent, to: built.sha, pack: built.pack }),
   );
-  return Match.valueTags(pushed, {
+  return SmartHttp.Pushed.$match(pushed, {
     Updated: (): PushedCommit => ({ _tag: "Committed" }),
     Rejected: ({ reason }): PushedCommit => ({ _tag: "Rejected", reason }),
   });
@@ -592,7 +601,7 @@ export const pushCommit = Effect.fn("Git.pushCommit")(function* (
 /** The old value of a ref that a push creates. */
 const noCommit = "0".repeat(40);
 
-const addNote = Effect.fnUntraced(function* (
+const addNote = Effect.fn("Git.addNote")(function* (
   fs: MemoryFs,
   cache: Cache,
   main: Remote,
@@ -647,7 +656,7 @@ const addNote = Effect.fnUntraced(function* (
   const pushed = yield* smart(
     SmartHttp.pushPack(endpoint(main), { ref: notesRef, from: existing ?? noCommit, to: commit, pack }),
   );
-  yield* Match.valueTags(pushed, {
+  yield* SmartHttp.Pushed.$match(pushed, {
     Updated: () => Effect.void,
     Rejected: ({ reason }) => Effect.fail(new GitError({ operation: "push notes", cause: reason })),
   });

@@ -1,3 +1,4 @@
+import * as Data from "effect/Data";
 import { useEffect, useState } from "react";
 
 // The viewer's pages and their URLs. The Worker serves index.html for any
@@ -9,17 +10,18 @@ import { useEffect, useState } from "react";
 // - `/w/<workspace>/<path>?edit=1`: the editor on that page of main (docs/editing.md)
 // - `/history/<workspace>`: main's commits
 
-export type Route =
-  | { readonly _tag: "Workspaces" }
-  | {
-      readonly _tag: "File";
-      readonly ws: string;
-      readonly path: string;
-      readonly at: string | undefined;
-      /** Whether the page is open in the editor. */
-      readonly edit: boolean;
-    }
-  | { readonly _tag: "History"; readonly ws: string };
+export type Route = Data.TaggedEnum<{
+  Workspaces: {};
+  File: {
+    readonly ws: string;
+    readonly path: string;
+    readonly at: string | undefined;
+    /** Whether the page is open in the editor. */
+    readonly edit: boolean;
+  };
+  History: { readonly ws: string };
+}>;
+export const Route = Data.taggedEnum<Route>();
 
 const decode = (segment: string): string => {
   try {

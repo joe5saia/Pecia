@@ -40,7 +40,7 @@ export const WorkloadBinding = Schema.Struct({
   issuer: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(200)),
   subject: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(200)),
 });
-export type WorkloadBinding = typeof WorkloadBinding.Type;
+export interface WorkloadBinding extends Schema.Schema.Type<typeof WorkloadBinding> {}
 
 /** Which remote of a session a git credential is for: write to the fork, or read main. */
 export const GitRemote = Schema.Literals(["fork", "main"]);
@@ -55,7 +55,7 @@ export const Page = <S extends Schema.Top>(item: S) =>
 
 /** A session as a workspace started it over MCP. */
 export const SessionStarted = Schema.Struct({ sessionId: SessionId, forkRemote: RemoteUrl, mainRemote: RemoteUrl });
-export type SessionStarted = typeof SessionStarted.Type;
+export interface SessionStarted extends Schema.Schema.Type<typeof SessionStarted> {}
 
 export const SessionDetail = Schema.Struct({
   sessionId: SessionId,
@@ -73,7 +73,7 @@ export const SessionDetail = Schema.Struct({
   /** Who started it over MCP, and which executor may run its git; `null` for a session an orchestrator started. */
   binding: Schema.NullOr(Schema.Struct({ principal: PrincipalId, workload: Schema.NullOr(WorkloadBinding) })),
 });
-export type SessionDetail = typeof SessionDetail.Type;
+export interface SessionDetail extends Schema.Schema.Type<typeof SessionDetail> {}
 
 /** Shell commands that clone the session's fork with `pecia-git-credential`, for an agent to run in its sandbox. */
 const Setup = Schema.Array(Schema.String);
@@ -89,7 +89,7 @@ export const ThreadSummary = Schema.Struct({
   comments: Count,
   lastActivityAt: Timestamp,
 });
-export type ThreadSummary = typeof ThreadSummary.Type;
+export interface ThreadSummary extends Schema.Schema.Type<typeof ThreadSummary> {}
 
 /** Each tool's input and output, by tool name. */
 export const McpTools = {
@@ -224,7 +224,7 @@ export const ToolFailure = Schema.Struct({
   /** An ID for the logs, so a person can find the call. */
   reference: Schema.NullOr(Schema.String),
 });
-export type ToolFailure = typeof ToolFailure.Type;
+export interface ToolFailure extends Schema.Schema.Type<typeof ToolFailure> {}
 
 /** Every error a tool can fail with, by tag, and whether the call wrote. */
 export type ToolErrorTag =

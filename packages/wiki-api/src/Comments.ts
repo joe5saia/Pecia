@@ -42,10 +42,10 @@ export const CommentBody = Schema.String.annotate({ description: commentBodyForm
 export type CommentBody = typeof CommentBody.Type;
 
 /** Who wrote a comment. An agent is named from its session, never from what it sends. */
-export const Author = Schema.Union([
-  Schema.TaggedStruct("Person", { name: Schema.String }),
-  Schema.TaggedStruct("Agent", { sessionId: SessionId, agent: Schema.String, model: Schema.String }),
-]);
+export const Author = Schema.TaggedUnion({
+  Person: { name: Schema.String },
+  Agent: { sessionId: SessionId, agent: Schema.String, model: Schema.String },
+});
 export type Author = typeof Author.Type;
 
 /** A count of code points from the start of a page's source. */
@@ -67,7 +67,7 @@ export const Anchor = Schema.Struct({
   prefix: Schema.String,
   suffix: Schema.String,
 });
-export type Anchor = typeof Anchor.Type;
+export interface Anchor extends Schema.Schema.Type<typeof Anchor> {}
 
 export const ThreadState = Schema.Literals(["open", "resolved"]);
 export type ThreadState = typeof ThreadState.Type;
@@ -82,7 +82,7 @@ export const Comment = Schema.Struct({
   /** A deleted comment stays in its thread, so the replies after it keep their place. */
   deletedAt: Schema.NullOr(Timestamp),
 });
-export type Comment = typeof Comment.Type;
+export interface Comment extends Schema.Schema.Type<typeof Comment> {}
 
 /** A thread: its first comment and the replies after it, oldest first. */
 export const Thread = Schema.Struct({
@@ -102,7 +102,7 @@ export const Thread = Schema.Struct({
   resolvedBy: Schema.NullOr(Author),
   comments: Schema.Array(Comment),
 });
-export type Thread = typeof Thread.Type;
+export interface Thread extends Schema.Schema.Type<typeof Thread> {}
 
 export const ThreadList = Schema.Array(Thread);
 export type ThreadList = typeof ThreadList.Type;
@@ -114,13 +114,10 @@ export type ThreadList = typeof ThreadList.Type;
  * - `Range`: code points `[start, end)` of the page's source, as the viewer selected them.
  * - `Quote`: the one place the text occurs in the page, as an agent names it.
  */
-export const AnchorRequest = Schema.Union([
-  Schema.TaggedStruct("Range", { ref: Ref, start: Offset, end: Offset }),
-  Schema.TaggedStruct("Quote", {
-    ref: Schema.optional(Ref),
-    quote: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(2000)),
-  }),
-]);
+export const AnchorRequest = Schema.TaggedUnion({
+  Range: { ref: Ref, start: Offset, end: Offset },
+  Quote: { ref: Schema.optional(Ref), quote: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(2000)) },
+});
 export type AnchorRequest = typeof AnchorRequest.Type;
 
 export const CreateThreadRequest = Schema.Struct({
@@ -129,43 +126,44 @@ export const CreateThreadRequest = Schema.Struct({
   /** Leave it out to comment on the whole page. */
   anchor: Schema.optional(AnchorRequest),
 });
-export type CreateThreadRequest = typeof CreateThreadRequest.Type;
+export interface CreateThreadRequest extends Schema.Schema.Type<typeof CreateThreadRequest> {}
 
 export const ReplyRequest = Schema.Struct({
   body: CommentBody,
   /** Where the thread's passage is now, to replace its anchor (re-pinning). */
   anchor: Schema.optional(AnchorRequest),
 });
-export type ReplyRequest = typeof ReplyRequest.Type;
+export interface ReplyRequest extends Schema.Schema.Type<typeof ReplyRequest> {}
 
 export const SetThreadStateRequest = Schema.Struct({
   state: ThreadState,
   /** A comment to add with the change, such as the commit that addressed it. */
   body: Schema.optional(CommentBody),
 });
-export type SetThreadStateRequest = typeof SetThreadStateRequest.Type;
+export interface SetThreadStateRequest extends Schema.Schema.Type<typeof SetThreadStateRequest> {}
 
 export const EditCommentRequest = Schema.Struct({ body: CommentBody });
-export type EditCommentRequest = typeof EditCommentRequest.Type;
+export interface EditCommentRequest extends Schema.Schema.Type<typeof EditCommentRequest> {}
 
 /** Whether `a` and `b` are the same writer: a person by name, an agent by session. */
 export const sameAuthor = (a: Author, b: Author): boolean =>
-  a._tag === "Person" && b._tag === "Person"
-    ? a.name === b.name
-    : a._tag === "Agent" && b._tag === "Agent" && a.sessionId === b.sessionId;
+  Author.match(a, {
+    Person: ({ name }) => b._tag === "Person" && b.name === name,
+    Agent: ({ sessionId }) => b._tag === "Agent" && b.sessionId === sessionId,
+  });
 
 export const MoveThreadsRequest = Schema.Struct({ from: FilePath, to: FilePath });
-export type MoveThreadsRequest = typeof MoveThreadsRequest.Type;
+export interface MoveThreadsRequest extends Schema.Schema.Type<typeof MoveThreadsRequest> {}
 
 export const MoveThreadsResponse = Schema.Struct({ moved: Schema.Number });
-export type MoveThreadsResponse = typeof MoveThreadsResponse.Type;
+export interface MoveThreadsResponse extends Schema.Schema.Type<typeof MoveThreadsResponse> {}
 
 /** Which threads a list returns: `open` by default. */
 export const ThreadFilter = Schema.Struct({
   path: Schema.optional(FilePath),
   state: Schema.optional(Schema.Literals(["open", "resolved", "all"])),
 });
-export type ThreadFilter = typeof ThreadFilter.Type;
+export interface ThreadFilter extends Schema.Schema.Type<typeof ThreadFilter> {}
 
 // Offsets in code points.
 

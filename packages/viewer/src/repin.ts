@@ -1,6 +1,7 @@
 import { presentableDiff } from "@codemirror/merge";
 import { codePointIndex, locate, unitIndex } from "@pecia/wiki-api";
 import type { Thread, ThreadList } from "@pecia/wiki-api";
+import * as Data from "effect/Data";
 
 // Where each open thread's passage goes when a draft is published
 // (docs/editing.md, "Comments"). A reader finds a passage again by its quote,
@@ -49,16 +50,12 @@ export const mapRange = (
  *   code points of the draft, and `passage` is the text there.
  * - `Lost`: the passage is gone. The thread stays, marked outdated.
  */
-export type Fate =
-  | { readonly _tag: "Kept"; readonly thread: Thread }
-  | {
-      readonly _tag: "Moved";
-      readonly thread: Thread;
-      readonly start: number;
-      readonly end: number;
-      readonly passage: string;
-    }
-  | { readonly _tag: "Lost"; readonly thread: Thread };
+export type Fate = Data.TaggedEnum<{
+  Kept: { readonly thread: Thread };
+  Moved: { readonly thread: Thread; readonly start: number; readonly end: number; readonly passage: string };
+  Lost: { readonly thread: Thread };
+}>;
+export const Fate = Data.taggedEnum<Fate>();
 
 /**
  * A passage that was rewritten along with much around it maps to the whole rewrite. Past this

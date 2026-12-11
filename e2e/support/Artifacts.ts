@@ -1,5 +1,6 @@
 import { tokenSecret } from "@pecia/wiki-api";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { execFile, spawn } from "node:child_process";
@@ -404,7 +405,7 @@ export const startArtifacts = (evidence: (line: string) => void): Effect.Effect<
               id: randomBytes(8).toString("hex"),
               repo,
               scope: text(scope),
-              secret: tokenSecret(plaintext),
+              secret: Redacted.value(tokenSecret(Redacted.make(plaintext))),
               expiresAtMs,
             };
             tokens.set(token.id, token);

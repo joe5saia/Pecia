@@ -4,7 +4,6 @@ import * as NodeStdio from "@effect/platform-node/NodeStdio";
 import { RemoteUrl, SessionId, WikiApi } from "@pecia/wiki-api";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -15,6 +14,7 @@ import * as Layer from "effect/Layer";
 import type { PlatformError } from "effect/PlatformError";
 import * as Redacted from "effect/Redacted";
 import * as Runtime from "effect/Runtime";
+import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import { homedir } from "node:os";
@@ -37,7 +37,7 @@ export interface Session {
   readonly wikiDir: string;
 }
 
-export class ToolError extends Data.TaggedError("ToolError")<{ readonly message: string }> {}
+export class ToolError extends Schema.TaggedError<ToolError>()("ToolError", { message: Schema.String }) {}
 
 /** Where setup.sh keeps the session, as setup.sh works it out. Never inside the wiki checkout. */
 const StateDir: Config.Config<string> = Config.orElse(Config.String("PECIA_HOME"), () =>
@@ -124,7 +124,11 @@ export const printLine = (line: string): Effect.Effect<void, PlatformError, Stdi
   Effect.flatMap(Stdio.Stdio, (stdio) => Stream.run(Stream.succeed(`${line}\n`), stdio.stdout()));
 
 /** How a tool ends with an exit code other than 0: `runMain` exits with the code of the error it failed with. */
-class ExitCode extends Data.TaggedError("ExitCode")<{ readonly code: number }> {
+class ExitCode extends Schema.TaggedError<ExitCode>()("ExitCode", { code: Schema.Number }) {
+  override get message() {
+    return `the tool exited with code ${this.code}`;
+  }
+
   override get [Runtime.errorExitCode](): number {
     return this.code;
   }

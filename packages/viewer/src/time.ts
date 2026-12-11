@@ -1,6 +1,10 @@
-/** How long ago an ISO time was, such as "3 hours ago". */
-export const timeAgo = (iso: string): string => {
-  const seconds = (Date.now() - Date.parse(iso)) / 1000;
+import type { Timestamp } from "@pecia/wiki-api";
+import * as DateTime from "effect/DateTime";
+
+/** How long ago a time the API gave was, such as "3 hours ago". */
+export const timeAgo = (time: Timestamp): string => {
+  const seconds =
+    DateTime.toEpochMillis(DateTime.nowUnsafe()) / 1000 - DateTime.toEpochMillis(DateTime.makeUnsafe(time)) / 1000;
   const units: Array<[Intl.RelativeTimeFormatUnit, number]> = [
     ["year", 31_536_000],
     ["month", 2_592_000],

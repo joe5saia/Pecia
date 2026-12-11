@@ -24,10 +24,12 @@ const subjectOf = (context: Context, test: Node): string | undefined => {
 export const matchUnions: Rule = {
   meta: {
     type: "suggestion",
-    docs: { description: "Branch on the cases of a union with Match instead of `switch` or an `else if` chain." },
+    docs: {
+      description: "Branch on the cases of a union exhaustively instead of with `switch` or an `else if` chain.",
+    },
     messages: {
       match:
-        "Branch on the cases with Match and an exhaustive finalizer (`Match.valueTags`, `Match.discriminatorsExhaustive`, `Match.exhaustive`), so a new case is a compile error.",
+        "Branch on the cases exhaustively, so a new case is a compile error: `$match` of a `Data.TaggedEnum`, `.match` of a `Schema.TaggedUnion`, or Match with an exhaustive finalizer (`Match.valueTags`, `Match.discriminatorsExhaustive`, `Match.exhaustive`).",
     },
   },
   create: (context) => ({

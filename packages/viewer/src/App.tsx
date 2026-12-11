@@ -2,11 +2,12 @@ import { Ref, WorkspaceName } from "@pecia/wiki-api";
 import type { BlobSha, CommitSha, HistoryResponse, ThreadList, TreeResponse } from "@pecia/wiki-api";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode, RefObject } from "react";
-import { currentReader, fileUrl, listWorkspaces, readHistory, readText, readWiki, useRead } from "./api.ts";
-import type { Failure, ReadState } from "./api.ts";
+import { currentReader, Failure, fileUrl, listWorkspaces, readHistory, readText, readWiki, useRead } from "./api.ts";
+import type { ReadState } from "./api.ts";
 import { DeleteDialog, placeProblem, RenameDialog, RestoreDialog, UploadFile } from "./Changes.tsx";
 import { Comments } from "./Comments.tsx";
 import { useLive } from "./live.ts";
@@ -14,8 +15,7 @@ import { fenced, Markdown } from "./Markdown.tsx";
 import type { OutlineEntry, Page } from "./Markdown.tsx";
 import { buildTree, directoryOf, homePage, isImage, isMarkdown, titleOf } from "./paths.ts";
 import type { Directory } from "./paths.ts";
-import { editHref, fileHref, navigate, onLinkClick, useRoute } from "./router.ts";
-import type { Route } from "./router.ts";
+import { editHref, fileHref, navigate, onLinkClick, Route, useRoute } from "./router.ts";
 import { timeAgo } from "./time.ts";
 
 // The viewer's pages. Every read is of one commit: the tree names it, and the
@@ -52,24 +52,23 @@ const NoUpdates = () => (
 );
 
 const Problem = ({ failure }: { failure: Failure }) =>
-  failure._tag === "LoggedOut" ? (
-    <LoggedOut />
-  ) : (
-    <div className="problem" role="alert">
-      <strong>Could not load this.</strong> {failure.message}
-    </div>
-  );
+  Failure.$match(failure, {
+    LoggedOut: () => <LoggedOut />,
+    Failed: ({ message }) => (
+      <div className="problem" role="alert">
+        <strong>Could not load this.</strong> {message}
+      </div>
+    ),
+  });
 
 /** What a read shows while it loads or after it failed, or its content. */
-const Loaded = <A,>({ state, children }: { state: ReadState<A>; children: (value: A) => ReactNode }) => {
-  if (state._tag === "Loading") {
-    return <div className="loading">Loading…</div>;
-  }
-  if (state._tag === "Failed") {
-    return <Problem failure={state.failure} />;
-  }
-  return <>{children(state.value)}</>;
-};
+const Loaded = <A,>({ state, children }: { state: ReadState<A>; children: (value: A) => ReactNode }) =>
+  // `ReadState` is generic, so it is matched with `Match` rather than a `$match` of its own.
+  Match.valueTags(state, {
+    Loading: () => <div className="loading">Loading…</div>,
+    Failed: ({ failure }) => <Problem failure={failure} />,
+    Loaded: ({ value }) => <>{children(value)}</>,
+  });
 
 const Header = ({ children }: { children?: ReactNode }) => (
   <header className="top">
@@ -365,10 +364,14 @@ const arrowSteps: Partial<Record<string, number>> = { ArrowLeft: 24, ArrowRight:
 const clampWidth = (width: number): number =>
   Math.round(Math.max(minWidth, Math.min(width, maxWidth, globalThis.innerWidth - pageRoom)));
 
+/** A width this browser kept: a positive number. Anything else, or none, gives the default. */
+const decodeWidth = Schema.decodeUnknownOption(
+  Schema.NumberFromString.check(Schema.isFinite(), Schema.isGreaterThan(0)),
+);
+
 const storedWidth = (): number => {
   try {
-    const stored = Number(globalThis.localStorage.getItem(widthKey));
-    return stored > 0 ? stored : defaultWidth;
+    return Option.getOrElse(decodeWidth(globalThis.localStorage.getItem(widthKey)), () => defaultWidth);
   } catch {
     // Storage can be blocked (a browser's privacy settings); the column then starts at its default.
     return defaultWidth;
@@ -816,7 +819,7 @@ const NotAWiki = ({ name }: { name: string }) => (
 );
 
 const view = (route: Route): ReactNode =>
-  Match.valueTags(route, {
+  Route.$match(route, {
     Workspaces: () => (
       <>
         <Title text="Wikis" />

@@ -1,7 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import { Stage } from "alchemy/Stage";
-import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -49,7 +49,11 @@ type Signal =
 export const expiresAtHeader = "x-pecia-expires-at";
 
 /** What each socket keeps through hibernation: when its sign-in expires, in ms. */
-const Attachment = Schema.Struct({ expiresAt: Schema.Number });
+/** What a reader's socket keeps: when its sign-in expires, kept as epoch milliseconds. */
+const Attachment = Schema.Struct({ expiresAt: Schema.DateTimeUtcFromMillis });
+
+/** The time the Worker forwards in `expiresAtHeader`. */
+const decodeExpiresAt = Schema.decodeUnknownOption(Schema.DateTimeUtcFromString);
 
 /** A reader's socket that has outlived its Access sign-in is closed with this code. */
 const signInExpired = 4001;
@@ -61,7 +65,7 @@ const onSocket = (write: Effect.Effect<void>) =>
     Effect.logWarning("reader socket not written", { defect: String(defect) }),
   );
 
-export interface WorkspaceShape extends Workspace.Workspace {
+export interface WorkspaceShape extends Workspace.WorkspaceService {
   readonly alarm: () => Effect.Effect<void>;
   /** A reader's WebSocket, which the Worker passes on once Access let it through. */
   readonly fetch: Effect.Effect<
@@ -94,14 +98,17 @@ export const WorkspaceObjectLive = WorkspaceObject.make(
       const context = yield* Effect.context<RuntimeContext>();
       const storage = state.storage;
 
-      const workspace = yield* Workspace.make.pipe(
-        Effect.provideService(Sql, {
-          exec: (query: string, ...bindings: ReadonlyArray<SqlValue>) =>
-            storage.sql.exec(query, ...bindings).pipe(
-              Effect.flatMap((cursor) => cursor.toArray()),
-              Effect.provide(context),
-            ),
-        }),
+      const workspace = yield* Effect.provide(Effect.service(Workspace.Workspace), Workspace.layer).pipe(
+        Effect.provideService(
+          Sql,
+          Sql.of({
+            exec: (query: string, ...bindings: ReadonlyArray<SqlValue>) =>
+              storage.sql.exec(query, ...bindings).pipe(
+                Effect.flatMap((cursor) => cursor.toArray()),
+                Effect.provide(context),
+              ),
+          }),
+        ),
         Effect.provideService(Repos, yield* ArtifactsRepos.make(artifacts)),
         Effect.provideService(Workspace.WorkspaceConfig, {
           idleTimeoutMs: Duration.toMillis(idleTimeout),
@@ -110,8 +117,11 @@ export const WorkspaceObjectLive = WorkspaceObject.make(
           // Artifacts takes a token's lifetime in whole seconds.
           sandboxTokenTtlSeconds: Math.ceil(Duration.toSeconds(sandboxTokenTtl)),
           gitTokenTtlSeconds: Math.ceil(Duration.toSeconds(gitTokenTtl)),
-          wakeAt: (timeMs) =>
-            Effect.provide(timeMs === undefined ? storage.deleteAlarm() : storage.setAlarm(timeMs), context),
+          wakeAt: (time) =>
+            Effect.provide(
+              time === undefined ? storage.deleteAlarm() : storage.setAlarm(DateTime.toEpochMillis(time)),
+              context,
+            ),
         }),
       );
 
@@ -119,15 +129,15 @@ export const WorkspaceObjectLive = WorkspaceObject.make(
       yield* Effect.provide(state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong")), context);
 
       /** Tell every reader's socket `signal`, after closing the ones whose sign-in has expired. */
-      const broadcast = Effect.fnUntraced(function* (signal: Signal) {
-        const now = yield* Clock.currentTimeMillis;
+      const broadcast = Effect.fn("WorkspaceObject.broadcast")(function* (signal: Signal) {
+        const now = yield* DateTime.now;
         const sockets = yield* Effect.provide(state.getWebSockets(), context);
         yield* Effect.forEach(
           sockets,
           (socket) =>
             Effect.gen(function* () {
               const attachment = yield* Effect.option(socket.getAttachment(Attachment));
-              if (Option.isNone(attachment) || attachment.value.expiresAt <= now) {
+              if (Option.isNone(attachment) || DateTime.isLessThanOrEqualTo(attachment.value.expiresAt, now)) {
                 return yield* onSocket(socket.close(signInExpired, "sign-in expired"));
               }
               return yield* onSocket(socket.send(JSON.stringify(signal)));
@@ -147,14 +157,16 @@ export const WorkspaceObjectLive = WorkspaceObject.make(
       return {
         fetch: Effect.gen(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest;
-          const expiresAt = Number(request.headers[expiresAtHeader]);
-          if (request.headers["upgrade"]?.toLowerCase() !== "websocket" || !Number.isFinite(expiresAt)) {
+          const expiresAt = decodeExpiresAt(request.headers[expiresAtHeader]);
+          if (request.headers["upgrade"]?.toLowerCase() !== "websocket" || Option.isNone(expiresAt)) {
             return HttpServerResponse.text("Expected a reader's WebSocket from the Worker", { status: 426 });
           }
           const [response, socket] = yield* Cloudflare.upgrade();
-          // A number always encodes; a failure here is a bug.
-          yield* Effect.orDie(socket.setAttachment(Attachment, { expiresAt }));
-          yield* onSocket(socket.send(JSON.stringify({ kind: "hello", expiresAt } satisfies Signal)));
+          // A time always encodes; a failure here is a bug.
+          yield* Effect.orDie(socket.setAttachment(Attachment, { expiresAt: expiresAt.value }));
+          // The viewer takes the time as epoch milliseconds.
+          const hello: Signal = { kind: "hello", expiresAt: DateTime.toEpochMillis(expiresAt.value) };
+          yield* onSocket(socket.send(JSON.stringify(hello)));
           return response;
         }),
         // A reader sends only pings, which the auto-response answers.
@@ -171,8 +183,8 @@ export const WorkspaceObjectLive = WorkspaceObject.make(
           Logs.structured(workspace.startSession(name, request, binding, once)),
         getSession: (sessionId) => Logs.structured(workspace.getSession(sessionId)),
         bindingOf: (sessionId) => Logs.structured(workspace.bindingOf(sessionId)),
-        issueGitToken: (sessionId, holder, tokenHash, expiresAtMs) =>
-          Logs.structured(workspace.issueGitToken(sessionId, holder, tokenHash, expiresAtMs)),
+        issueGitToken: (sessionId, holder, tokenHash, expiresAt) =>
+          Logs.structured(workspace.issueGitToken(sessionId, holder, tokenHash, expiresAt)),
         gitCredential: (sessionId, tokenHash, remote) =>
           Logs.structured(workspace.gitCredential(sessionId, tokenHash, remote)),
         sessionAuthorAs: (sessionId, principal) => Logs.structured(workspace.sessionAuthorAs(sessionId, principal)),

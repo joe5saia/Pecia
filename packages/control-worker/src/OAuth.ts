@@ -3,11 +3,11 @@
 import type * as Provider from "@cloudflare/workers-oauth-provider";
 import type { OAuthHelpers, ValidatedAccessToken } from "@cloudflare/workers-oauth-provider";
 import type * as cf from "@cloudflare/workers-types";
-import { SessionId } from "@pecia/wiki-api";
+import { SessionId, timestampOf } from "@pecia/wiki-api";
 import type { GitRemote, PrincipalId } from "@pecia/wiki-api";
-import * as Clock from "effect/Clock";
+import * as Cache from "effect/Cache";
+import * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import * as Redacted from "effect/Redacted";
@@ -15,11 +15,11 @@ import * as Schema from "effect/Schema";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { createRemoteJWKSet, errors, jwtVerify } from "jose";
 import type { JWTPayload, JWTVerifyGetKey } from "jose";
-import type { Caller } from "./Access.ts";
+import { Caller } from "./Access.ts";
 import type { RemoteWorkspace } from "./Handlers.ts";
-import type { GitHolder } from "./Workspace.ts";
+import { GitHolder } from "./Workspace.ts";
 import { Principals } from "./Principals.ts";
-import type { Principal, WorkloadIssuer } from "./Principals.ts";
+import type { Principal } from "./Principals.ts";
 import { GrantId, TokenHash } from "./Repos.ts";
 import { randomHex, sha256Hex } from "./Secrets.ts";
 
@@ -64,11 +64,14 @@ export class OAuth extends Context.Service<
     /** The MCP resource, `<origin>/mcp`. */
     readonly resource: string;
     readonly helpers: OAuthHelpers;
+    /** The trusted issuers' signing keys, kept for the isolate. */
+    readonly keySets: KeySets;
     /** The provider's own endpoints: its metadata, and the token endpoint with revocation. */
-    readonly serve: (request: Request) => Promise<Response>;
-    readonly verify: (token: string) => Promise<ValidatedAccessToken<GrantProps> | null>;
+    readonly serve: (request: Request) => Effect.Effect<Response, Unreachable>;
+    /** The access token's grant, or `null` if it is not a valid token of this stage. */
+    readonly verify: (token: Redacted.Redacted) => Effect.Effect<ValidatedAccessToken<GrantProps> | null, Unreachable>;
     /** Whether the grant exists: one KV read of the library's record of it. */
-    readonly grantExists: (principal: PrincipalId, grantId: GrantId) => Promise<boolean>;
+    readonly grantExists: (principal: PrincipalId, grantId: GrantId) => Effect.Effect<boolean, Unreachable>;
     /** The library's error classes, to tell its refusals from a bug. */
     readonly errors: Pick<typeof Provider, "AuthorizationError" | "CimdFetchError">;
   }
@@ -79,6 +82,7 @@ export const make = Effect.fn("OAuth.make")(function* (options: {
   readonly origin: string;
   readonly kv: cf.KVNamespace;
   readonly ctx: cf.ExecutionContext;
+  readonly keySets: KeySets;
 }): Effect.fn.Return<OAuth["Service"]> {
   const provider = yield* Effect.promise(() => import("@cloudflare/workers-oauth-provider"));
   const resource = `${options.origin}/mcp`;
@@ -93,17 +97,34 @@ export const make = Effect.fn("OAuth.make")(function* (options: {
     refreshTokenTTL: 14 * 24 * 60 * 60,
   });
   const env = { OAUTH_KV: options.kv };
-  return {
+  return OAuth.of({
     origin: options.origin,
     resource,
     helpers: server.getOAuthApi(env),
-    serve: (request) => server.fetch(request, env, options.ctx),
-    verify: (token) => server.validateToken<GrantProps>(resource, token, env),
+    keySets: options.keySets,
+    serve: Effect.fn("OAuth.serve")((request: Request) =>
+      Effect.tryPromise({
+        try: () => server.fetch(request, env, options.ctx),
+        catch: (cause) => new Unreachable({ message: "the OAuth provider could not reach its storage", cause }),
+      }),
+    ),
+    verify: Effect.fn("OAuth.verify")((token: Redacted.Redacted) =>
+      Effect.tryPromise({
+        // The provider's API takes the token's text.
+        try: () => server.validateToken<GrantProps>(resource, Redacted.value(token), env),
+        catch: (cause) => new Unreachable({ message: "the access token could not be checked", cause }),
+      }),
+    ),
     // The library keeps a grant at `grant:<userId>:<grantId>` and has no call that reads one. A
     // change of that key refuses git, never allows it, and the revocation scenario fails.
-    grantExists: async (principal, grantId) => (await options.kv.get(`grant:${principal}:${grantId}`)) !== null,
+    grantExists: Effect.fn("OAuth.grantExists")((principal: PrincipalId, grantId: GrantId) =>
+      Effect.tryPromise({
+        try: async () => (await options.kv.get(`grant:${principal}:${grantId}`)) !== null,
+        catch: (cause) => new Unreachable({ message: "the grant could not be read", cause }),
+      }),
+    ),
     errors: { AuthorizationError: provider.AuthorizationError, CimdFetchError: provider.CimdFetchError },
-  };
+  });
 });
 
 /** The token of an `Authorization: Bearer` header; the scheme is case-insensitive (RFC 7235 §2.1). */
@@ -122,10 +143,7 @@ export const grantOf = (token: Redacted.Redacted): GrantId => GrantId.make(Redac
 /** Whether the principal still holds the grant: a revoked grant stops within KV's consistency window. */
 export const holdsGrant = Effect.fn("OAuth.holdsGrant")(function* (principal: PrincipalId, grantId: GrantId) {
   const { grantExists } = yield* OAuth;
-  return yield* Effect.tryPromise({
-    try: () => grantExists(principal, grantId),
-    catch: () => new Unreachable({ message: "the grant could not be read" }),
-  });
+  return yield* grantExists(principal, grantId);
 });
 
 /** The request with the stage's origin as its URL, as the provider checks paths against its issuer. */
@@ -226,13 +244,13 @@ const refusal = (status: number, message: string) =>
   page(status, "Not authorized", `<h1>This app can't be authorized</h1><p>${escape(message)}</p>`);
 
 /** The library refused a consent step: shown on the page, or sent to `redirectTo` only when the library validated it. */
-class ConsentRefused extends Data.TaggedError("ConsentRefused")<{
-  readonly message: string;
-  readonly redirectTo?: string | undefined;
-}> {}
+class ConsentRefused extends Schema.TaggedError<ConsentRefused>()("ConsentRefused", {
+  message: Schema.String,
+  redirectTo: Schema.optional(Schema.String),
+}) {}
 
 /** A consent step of the library. What it throws is classified here, once: its refusals, else KV out of reach. */
-const tryConsent = Effect.fnUntraced(function* <A>(promise: () => Promise<A>) {
+const tryConsent = Effect.fn("OAuth.tryConsent")(function* <A>(promise: () => Promise<A>) {
   const { errors: library } = yield* OAuth;
   return yield* Effect.tryPromise({
     try: () => promise(),
@@ -254,7 +272,11 @@ const tryConsent = Effect.fnUntraced(function* <A>(promise: () => Promise<A>) {
  */
 export const authorize = Effect.fn("OAuth.authorize")(function* (request: Request, caller: Caller) {
   const principals = yield* Principals;
-  const principal = caller._tag === "Person" ? principals.byEmail(caller.email) : undefined;
+  const principal = Caller.$match(caller, {
+    Person: ({ email }) => principals.byEmail(email),
+    Orchestrator: () => undefined,
+    Sandbox: () => undefined,
+  });
   if (principal === undefined) {
     return refusal(403, "Only a person pecia knows can authorize an app.");
   }
@@ -268,7 +290,7 @@ export const authorize = Effect.fn("OAuth.authorize")(function* (request: Reques
   );
 });
 
-const ask = Effect.fnUntraced(function* (request: Request) {
+const ask = Effect.fn("OAuth.ask")(function* (request: Request) {
   const { helpers } = yield* OAuth;
   const parsed = yield* tryConsent(() => helpers.parseAuthRequest(request));
   if (parsed.scope.includes(scopes.git)) {
@@ -301,7 +323,7 @@ ${details.redirectIsLoopback ? '<p class="warn"><strong>This sends access to an 
   );
 });
 
-const decide = Effect.fnUntraced(function* (request: Request, principal: Principal) {
+const decide = Effect.fn("OAuth.decide")(function* (request: Request, principal: Principal) {
   const { helpers } = yield* OAuth;
   const form = yield* Effect.tryPromise({
     try: () => request.clone().formData(),
@@ -343,46 +365,56 @@ const decide = Effect.fnUntraced(function* (request: Request, principal: Princip
 // The workload token exchange
 // ---------------------------------------------------------------------------
 
-/** Each issuer's signing keys, fetched on first use and kept for the isolate. */
-const keySets = new Map<string, JWTVerifyGetKey>();
-const keysOf = (issuer: WorkloadIssuer) => {
-  const known = keySets.get(issuer.issuer);
-  if (known !== undefined) {
-    return known;
-  }
-  const keys = createRemoteJWKSet(new URL(issuer.jwksUri), { cooldownDuration: 30_000 });
-  keySets.set(issuer.issuer, keys);
-  return keys;
-};
+/** The signing keys of each trusted issuer, by its key set's URL. */
+export type KeySets = Cache.Cache<string, JWTVerifyGetKey>;
+
+/**
+ * The key sets of `issuers` many issuers. Build it once for the isolate: jose's key set fetches the keys on
+ * first use and keeps them, so one made per request would fetch them on every exchange.
+ */
+export const makeKeySets = (issuers: number): Effect.Effect<KeySets> =>
+  Cache.make<string, JWTVerifyGetKey>({
+    capacity: issuers,
+    lookup: (jwksUri: string) => Effect.sync(() => createRemoteJWKSet(new URL(jwksUri), { cooldownDuration: 30_000 })),
+  });
 
 /** Whether a token request is pecia's git exchange, of a workload identity or of an MCP grant, rather than one of the provider's. */
 export const isGitExchange = (form: URLSearchParams): boolean =>
   form.get("grant_type") === tokenExchange &&
   (form.get("subject_token_type") === idTokenType || form.get("subject_token_type") === accessTokenType);
 
-type Refusal =
-  | "signature"
-  | "issuer"
-  | "audience"
-  | "expired"
-  | "claims"
-  | "principal"
-  | "session"
-  | "binding"
-  | "grant"
-  | "token"
-  | "scope";
+const Refusal = Schema.Literals([
+  "signature",
+  "issuer",
+  "audience",
+  "expired",
+  "claims",
+  "principal",
+  "session",
+  "binding",
+  "grant",
+  "token",
+  "scope",
+]);
+type Refusal = typeof Refusal.Type;
 
 /** The exchange refuses the request: the caller's mistake, with the RFC 8693 error it answers. */
-class Refused extends Data.TaggedError("Refused")<{
-  readonly reason: Refusal;
-  readonly status: number;
-  readonly error: string;
-  readonly message: string;
-}> {}
+class Refused extends Schema.TaggedError<Refused>()("Refused", {
+  reason: Refusal,
+  status: Schema.Number,
+  error: Schema.String,
+  message: Schema.String,
+}) {}
 
 /** The issuer's keys or the workspace could not be reached: nobody's fault, so the caller tries again. */
-export class Unreachable extends Data.TaggedError("Unreachable")<{ readonly message: string }> {}
+export class Unreachable extends Schema.TaggedError<Unreachable>()("Unreachable", {
+  message: Schema.String,
+  /** What the storage or the network threw, where it is known. */
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/** A workload token's user and subject claims, as its issuer names them. */
+const WorkloadClaims = Schema.Struct({ user: Schema.String, subject: Schema.String });
 
 const refused = (reason: Refusal, error: string, message: string) =>
   new Refused({ reason, status: 400, error, message });
@@ -422,7 +454,7 @@ const decodeClaimed = Schema.decodeUnknownEffect(
 );
 
 /** The claims of an identity token from a trusted issuer, checked against that issuer's entry only. */
-const verifyIdentity = Effect.fnUntraced(function* (secret: Redacted.Redacted, origin: string) {
+const verifyIdentity = Effect.fn("OAuth.verifyIdentity")(function* (secret: Redacted.Redacted, origin: string) {
   const principals = yield* Principals;
   // jose takes the token's text, and its claims are read before its issuer is known.
   const token = Redacted.value(secret);
@@ -436,9 +468,10 @@ const verifyIdentity = Effect.fnUntraced(function* (secret: Redacted.Redacted, o
   if (issuer === undefined) {
     return yield* refused("issuer", "invalid_request", "the subject token's issuer is not trusted");
   }
+  const keys = yield* Cache.get((yield* OAuth).keySets, issuer.jwksUri);
   const { payload } = yield* Effect.tryPromise({
     try: () =>
-      jwtVerify(token, keysOf(issuer), {
+      jwtVerify(token, keys, {
         issuer: issuer.issuer,
         audience: origin,
         algorithms: [...issuer.algorithms],
@@ -455,11 +488,15 @@ const verifyIdentity = Effect.fnUntraced(function* (secret: Redacted.Redacted, o
   });
   const claims: JWTPayload = payload;
   const missing = Object.entries(issuer.requiredClaims).some(([name, value]) => claims[name] !== value);
-  const user = claims[issuer.userClaim];
-  const subject = claims[issuer.subjectClaim];
-  if (missing || typeof user !== "string" || typeof subject !== "string") {
+  // The issuer says which of its claims name the user and the subject.
+  const named = Schema.decodeUnknownOption(WorkloadClaims)({
+    user: claims[issuer.userClaim],
+    subject: claims[issuer.subjectClaim],
+  });
+  if (missing || named._tag === "None") {
     return yield* refused("claims", "invalid_request", "the subject token lacks a required claim");
   }
+  const { user, subject } = named.value;
   const principal = principals.byWorkload(issuer.issuer, user);
   if (principal === undefined) {
     return yield* refused("principal", "invalid_request", "the subject token names no principal");
@@ -472,14 +509,10 @@ const verifyIdentity = Effect.fnUntraced(function* (secret: Redacted.Redacted, o
  * provider checks the token's audience (`/mcp`), expiry and that its grant
  * still holds it; a wiki:git token is not one of the provider's, so it fails here.
  */
-const verifyGrant = Effect.fnUntraced(function* (secret: Redacted.Redacted) {
+const verifyGrant = Effect.fn("OAuth.verifyGrant")(function* (secret: Redacted.Redacted) {
   const oauth = yield* OAuth;
   const principals = yield* Principals;
-  const verified = yield* Effect.tryPromise({
-    // The provider's API takes the token's text.
-    try: () => oauth.verify(Redacted.value(secret)),
-    catch: () => new Unreachable({ message: "the grant could not be read" }),
-  });
+  const verified = yield* oauth.verify(secret);
   if (verified === null) {
     return yield* refused("token", "invalid_request", "the subject token is not a valid access token of this stage");
   }
@@ -518,29 +551,33 @@ export const exchange = Effect.fn("OAuth.exchange")(function* (
   const via: Via = form.get("subject_token_type") === accessTokenType ? "grant" : "workload";
   const subjectToken = Redacted.make(form.get("subject_token") ?? "");
   const attempt = Effect.gen(function* () {
-    const holder: GitHolder =
-      via === "grant"
-        ? yield* verifyGrant(subjectToken)
-        : yield* Effect.map(verifyIdentity(subjectToken, oauth.origin), (identity) => ({
-            _tag: "Workload" as const,
+    const holder: GitHolder = yield* Match.value(via).pipe(
+      Match.when("grant", () => verifyGrant(subjectToken)),
+      Match.when("workload", () =>
+        Effect.map(verifyIdentity(subjectToken, oauth.origin), (identity) =>
+          GitHolder.Workload({
             issuer: identity.issuer,
             subject: identity.subject,
             principal: identity.principal.id,
-          }));
+          }),
+        ),
+      ),
+      Match.exhaustive,
+    );
     if (sessionId === undefined || sessionId._tag === "None") {
       return yield* refused("session", "invalid_target", "the resource is not a session's git endpoint");
     }
     const id = sessionId.value;
     const workspace = workspaceOf(id);
     const token = Redacted.make(yield* randomHex(32));
-    const expiresAt = (yield* Clock.currentTimeMillis) + gitTokenTtlSeconds * 1000;
+    const expiresAt = DateTime.add(yield* DateTime.now, { seconds: gitTokenTtlSeconds });
     const binding = yield* workspace.bindingOf(id);
     if (binding === undefined || !(yield* holdsGrant(binding.principal, binding.grantId))) {
       return yield* refused("grant", "invalid_target", "the session's grant has been revoked");
     }
-    yield* workspace.issueGitToken(id, holder, yield* tokenHashOf(token), expiresAt);
+    yield* workspace.issueGitToken(id, holder, yield* tokenHashOf(token), timestampOf(expiresAt));
     yield* record(
-      Match.valueTags(holder, {
+      GitHolder.$match(holder, {
         Workload: (workload) =>
           ({ result: "issued", via: "workload", issuer: workload.issuer, sessionId: id }) as const,
         Grant: () => ({ result: "issued", via: "grant", sessionId: id }) as const,
@@ -564,7 +601,11 @@ export const exchange = Effect.fn("OAuth.exchange")(function* (
           refused(
             "binding",
             "invalid_target",
-            via === "grant" ? "the session is not bound to this grant" : "the session is not bound to this workload",
+            Match.value(via).pipe(
+              Match.when("grant", () => "the session is not bound to this grant"),
+              Match.when("workload", () => "the session is not bound to this workload"),
+              Match.exhaustive,
+            ),
           ),
         ),
       WorkspaceUnavailable: (error) => Effect.fail(new Unreachable({ message: error.message })),

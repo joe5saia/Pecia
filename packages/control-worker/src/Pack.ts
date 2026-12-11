@@ -1,3 +1,4 @@
+import * as Data from "effect/Data";
 import * as Predicate from "effect/Predicate";
 import { inflateSync } from "node:zlib";
 
@@ -15,10 +16,12 @@ export interface PackLimits {
   readonly inflatedBytes: number;
 }
 
-export type PackSize =
-  | { readonly _tag: "Fits"; readonly objects: number; readonly inflatedBytes: number }
-  | { readonly _tag: "Exceeds"; readonly limit: keyof PackLimits }
-  | { readonly _tag: "Malformed"; readonly reason: string };
+export type PackSize = Data.TaggedEnum<{
+  Fits: { readonly objects: number; readonly inflatedBytes: number };
+  Exceeds: { readonly limit: keyof PackLimits };
+  Malformed: { readonly reason: string };
+}>;
+export const PackSize = Data.taggedEnum<PackSize>();
 
 const exceeds = (limit: keyof PackLimits): PackSize => ({ _tag: "Exceeds", limit });
 const malformed = (reason: string): PackSize => ({ _tag: "Malformed", reason });

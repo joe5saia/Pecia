@@ -10,7 +10,8 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { WorkspaceName } from "@pecia/wiki-api";
+import * as DateTime from "effect/DateTime";
+import { timestampOf, WorkspaceName } from "@pecia/wiki-api";
 import { createRemoteJWKSet, decodeJwt } from "jose";
 import * as Access from "./Access.ts";
 import * as ArtifactsRepos from "./ArtifactsRepos.ts";
@@ -46,6 +47,9 @@ const eventsPath = /^\/workspaces\/([^/]+)\/events$/;
 const isWorkspaceName = Schema.is(WorkspaceName);
 
 /** The identity token issuers the token exchange trusts (docs/mcp.md, "Trust table"). */
+/** The one claim of an Access assertion the reader socket needs: when it expires, in seconds since the epoch. */
+const AssertionExpiry = Schema.Struct({ exp: Schema.Number });
+
 const workloadIssuers: ReadonlyArray<Principals.WorkloadIssuer> = [
   {
     issuer: "https://ampcode.com/api/workload-identity",
@@ -190,6 +194,8 @@ export default Cloudflare.Worker(
       simple: { limit: 120, period: 60 },
     });
     const knownPrincipals = yield* Principals.make(yield* Principals.fromEnvironment, workloadIssuers);
+    // Each issuer's signing keys are fetched on first use and kept between requests.
+    const keySets = yield* OAuth.makeKeySets(workloadIssuers.length);
     const accessTeam = yield* AccessTeam;
     const artifacts = yield* Cloudflare.Artifacts.ReadWriteNamespace(Wikis);
     // Each is bound to the Worker at deploy and read while a request is served.
@@ -217,9 +223,12 @@ export default Cloudflare.Worker(
       Access.Access,
       Access.make(settings, createRemoteJWKSet(new URL(`${accessTeam}/cdn-cgi/access/certs`))),
     );
-    const workspacesLayer = Layer.succeed(Workspaces, {
-      get: (name) => RemoteWorkspace.overRpc(workspaces.getByName(name)),
-    });
+    const workspacesLayer = Layer.succeed(
+      Workspaces,
+      Workspaces.of({
+        get: (name) => RemoteWorkspace.overRpc(workspaces.getByName(name)),
+      }),
+    );
     // A skill or tool that breaks the MCP rules is a bug in this code.
     const mcp = yield* Effect.orDie(HttpRouter.toHttpEffect(Layer.provide(McpLive, workspacesLayer)));
 
@@ -234,14 +243,17 @@ export default Cloudflare.Worker(
         ),
         // A new stub for every call: one that has failed stays broken.
         Layer.provide(
-          Layer.succeed(Workspaces, { get: (name) => RemoteWorkspace.overRpc(workspaces.getByName(name)) }),
+          Layer.succeed(
+            Workspaces,
+            Workspaces.of({ get: (name) => RemoteWorkspace.overRpc(workspaces.getByName(name)) }),
+          ),
         ),
         Layer.provide(Layer.succeed(Principals.Principals, knownPrincipals)),
       ),
     );
 
     /** The MCP and OAuth endpoints, with the services they need for this request. */
-    const mcpAndOAuth = Effect.fnUntraced(function* (path: string, reader: Reader.Reader) {
+    const mcpAndOAuth = Effect.fn("worker.mcpAndOAuth")(function* (path: string, reader: Reader.Reader) {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const limited = yield* Effect.catchTag(
         throttle.limit({ key: `${stage}:${request.headers["cf-connecting-ip"] ?? "unknown"}` }),
@@ -256,6 +268,7 @@ export default Cloudflare.Worker(
         origin: new URL(yield* selfUrl).origin,
         kv: yield* oauthKv.raw,
         ctx: (yield* Cloudflare.WorkerExecutionContext).raw,
+        keySets,
       });
       const services = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         effect.pipe(
@@ -279,7 +292,7 @@ export default Cloudflare.Worker(
      * the time its sign-in expires: Access checks a socket only when it opens, so the object closes
      * it once that time has passed.
      */
-    const events = Effect.fnUntraced(function* (name: string) {
+    const events = Effect.fn("worker.events")(function* (name: string) {
       const request = yield* HttpServerRequest.HttpServerRequest;
       if (!isWorkspaceName(name)) {
         return HttpServerResponse.text("No such wiki", { status: 404 });
@@ -297,9 +310,12 @@ export default Cloudflare.Worker(
       if (Option.isNone(caller) || caller.value._tag === "Sandbox") {
         return HttpServerResponse.text("Unauthorized", { status: 401, headers: { "www-authenticate": "Bearer" } });
       }
-      // `verify` checked the signature and required `exp`, so the claims can be read as they are.
-      const expiresAt = (decodeJwt(assertion).exp ?? 0) * 1000;
-      const forwarded = request.modify({ headers: Headers.set(request.headers, expiresAtHeader, String(expiresAt)) });
+      // `verify` checked the signature and required a numeric `exp`, so a claim that does not decode is a bug.
+      const { exp } = yield* Effect.orDie(Schema.decodeUnknownEffect(AssertionExpiry)(decodeJwt(assertion)));
+      const expiresAt = DateTime.makeUnsafe(exp * 1000);
+      const forwarded = request.modify({
+        headers: Headers.set(request.headers, expiresAtHeader, timestampOf(expiresAt)),
+      });
       return yield* Effect.catch(workspaces.getByName(name).fetch(forwarded), (error) =>
         // The reader's viewer tries again later, and catches up when it does.
         Effect.as(

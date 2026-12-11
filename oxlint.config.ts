@@ -75,8 +75,19 @@ export default defineConfig({
     "@nkzw/no-instanceof": "off",
     // Callbacks are written out (AGENTS.md, "Effect style"), never passed as `Boolean` or `String`.
     "unicorn/prefer-native-coercion-functions": "off",
-    // `{}` is how Effect spells a case or error with no fields: `Data.TaggedError("X")<{}>`.
-    "typescript/no-empty-object-type": ["error", { allowObjectTypes: "always" }],
+    // `{}` is how Effect spells a case with no fields: `Data.TaggedEnum<{ Unchanged: {} }>`. A record
+    // is a same-name interface over its schema: `interface X extends Schema.Schema.Type<typeof X> {}`
+    // (the `effect` skill, references/SCHEMA.md, "Records").
+    "typescript/no-empty-object-type": [
+      "error",
+      { allowObjectTypes: "always", allowInterfaces: "with-single-extends" },
+    ],
+    // The rule takes an interface over `Schema.Schema.Type` for a class instance, though a record
+    // decoded by its schema is a plain object. The records spread to add fields are named here.
+    "typescript/no-misused-spread": [
+      "error",
+      { allow: [{ from: "file", name: ["SessionCreated", "SessionDetail", "SessionStarted"] }] },
+    ],
     // Optional fields are left out with a conditional spread: `exactOptionalPropertyTypes`
     // refuses `undefined`, and the code builds values without mutating them.
     "quality/no-conditional-empty-object-spread": "off",

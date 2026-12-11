@@ -40,6 +40,8 @@ runTool(
       );
       if (open > 0) {
         const stdio = yield* Stdio.Stdio;
+        // The note is advice. The land already happened and its line is on stdout, so a stderr that
+        // cannot be written to must not turn a landed exit code into a failure.
         yield* Effect.orElseSucceed(
           Stream.run(
             Stream.succeed(

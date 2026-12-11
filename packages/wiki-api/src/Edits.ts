@@ -34,16 +34,20 @@ export const maxUploadBytes = 4 * 1024 * 1024;
  * - `Delete`: the file at `path` is gone afterwards. Its comment threads stay,
  *   on a path with no page.
  */
-export const PageChange = Schema.Union([
-  Schema.TaggedStruct("Write", { path: FilePath, expected: Schema.NullOr(BlobSha), content: Schema.String }),
-  Schema.TaggedStruct("Move", { from: FilePath, to: FilePath, expected: BlobSha }),
-  Schema.TaggedStruct("Delete", { path: FilePath, expected: BlobSha }),
-]);
+export const PageChange = Schema.TaggedUnion({
+  Write: { path: FilePath, expected: Schema.NullOr(BlobSha), content: Schema.String },
+  Move: { from: FilePath, to: FilePath, expected: BlobSha },
+  Delete: { path: FilePath, expected: BlobSha },
+});
 export type PageChange = typeof PageChange.Type;
 
 /** The paths a change names: the one it writes or deletes, or the two of a move. */
 export const pathsOf = (change: PageChange): ReadonlyArray<FilePath> =>
-  change._tag === "Move" ? [change.from, change.to] : [change.path];
+  PageChange.match(change, {
+    Write: ({ path }) => [path],
+    Move: ({ from, to }) => [from, to],
+    Delete: ({ path }) => [path],
+  });
 
 /** At most this many threads are re-pinned, and this many resolved, with one edit. */
 export const maxThreadChanges = 100;
@@ -66,7 +70,7 @@ export const ThreadChanges = Schema.Struct({
   ),
   resolve: Schema.optional(Schema.Array(ThreadId).check(Schema.isMaxLength(maxThreadChanges))),
 });
-export type ThreadChanges = typeof ThreadChanges.Type;
+export interface ThreadChanges extends Schema.Schema.Type<typeof ThreadChanges> {}
 
 /** At most this many pages change in one edit. */
 export const maxEditChanges = 20;
@@ -97,7 +101,7 @@ export const EditRequest = Schema.Struct({
   ),
   threads: Schema.optional(ThreadChanges),
 });
-export type EditRequest = typeof EditRequest.Type;
+export interface EditRequest extends Schema.Schema.Type<typeof EditRequest> {}
 
 /**
  * - `published`: main is now at `sha`, the commit of the edit.
@@ -120,7 +124,7 @@ export const UploadQuery = Schema.Struct({
   idempotencyKey: IdempotencyKey,
   message: Schema.optional(EditRequest.fields.message),
 });
-export type UploadQuery = typeof UploadQuery.Type;
+export interface UploadQuery extends Schema.Schema.Type<typeof UploadQuery> {}
 
 /**
  * An active session whose fork has another version of a page than main, and than the
@@ -132,7 +136,7 @@ export const PageSession = Schema.Struct({
   model: Schema.String,
   lastActiveAt: Timestamp,
 });
-export type PageSession = typeof PageSession.Type;
+export interface PageSession extends Schema.Schema.Type<typeof PageSession> {}
 
 export const PageSessions = Schema.Array(PageSession);
 export type PageSessions = typeof PageSessions.Type;

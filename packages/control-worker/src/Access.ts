@@ -3,6 +3,7 @@ import * as Context from "effect/Context";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import type * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import { errors, jwtVerify } from "jose";
 import type { JWTVerifyGetKey } from "jose";
 
@@ -49,12 +50,19 @@ export class Access extends Context.Service<
 >()("pecia/Access") {}
 
 /** The team's signing keys could not be fetched: Cloudflare's failure, not the caller's. */
-class SigningKeysUnavailable extends Data.TaggedError("SigningKeysUnavailable")<{
-  readonly message: string;
-  readonly cause: unknown;
-}> {}
+class SigningKeysUnavailable extends Schema.TaggedError<SigningKeysUnavailable>()("SigningKeysUnavailable", {
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
 
-class AssertionRefused extends Data.TaggedError("AssertionRefused")<{ readonly reason: string }> {}
+class AssertionRefused extends Schema.TaggedError<AssertionRefused>()("AssertionRefused", { reason: Schema.String }) {
+  override get message() {
+    return `the Access assertion was refused: ${this.reason}`;
+  }
+}
+
+/** The claims a caller is told apart by: a service token's client ID, or a person's email. */
+const Claims = Schema.Struct({ common_name: Schema.optional(Schema.String), email: Schema.optional(Schema.String) });
 
 /**
  * 401, logged: a request that got through Access always carries an assertion
@@ -70,42 +78,45 @@ const refuse = (reason: string): Effect.Effect<never, Unauthorized> =>
  * a local set in tests. `settings` is an effect because on Cloudflare it is
  * read from the Worker's bindings, which exist only while it serves.
  */
-export const make = (settings: Effect.Effect<Settings>, keys: JWTVerifyGetKey): Access["Service"] => ({
-  sandboxToken: Effect.map(settings, (stage) => ({
-    clientId: stage.sandboxClientId,
-    clientSecret: stage.sandboxClientSecret,
-  })),
-  verify: Effect.fn("Access.verify")(function* (assertion) {
-    if (assertion === "") {
-      return yield* new Unauthorized();
-    }
-    const { issuer, audience, orchestratorClientId, sandboxClientId } = yield* settings;
-    const verified = Effect.tryPromise({
-      try: () => jwtVerify(assertion, keys, { issuer, audience, algorithms: ["RS256"], requiredClaims: ["exp"] }),
-      // Every other JOSE error is the assertion's: forged, expired, for another application.
-      catch: (cause) =>
-        cause instanceof errors.JOSEError && !(cause instanceof errors.JWKSTimeout)
-          ? new AssertionRefused({ reason: cause.code })
-          : new SigningKeysUnavailable({ message: "Cloudflare Access's signing keys could not be fetched", cause }),
-    });
-    const { payload } = yield* Effect.catchTags(verified, {
-      AssertionRefused: (refused) => refuse(refused.reason),
-      SigningKeysUnavailable: (error) => Effect.die(error),
-    });
-    // A service token's JWT names its client ID and no person.
-    const { common_name: clientId, email } = payload;
-    if (clientId !== undefined) {
-      if (clientId === orchestratorClientId) {
-        return Caller.Orchestrator();
+export const make = (settings: Effect.Effect<Settings>, keys: JWTVerifyGetKey): Access["Service"] =>
+  Access.of({
+    sandboxToken: Effect.map(settings, (stage) => ({
+      clientId: stage.sandboxClientId,
+      clientSecret: stage.sandboxClientSecret,
+    })),
+    verify: Effect.fn("Access.verify")(function* (assertion) {
+      if (assertion === "") {
+        return yield* new Unauthorized();
       }
-      if (clientId === sandboxClientId) {
-        return Caller.Sandbox();
+      const { issuer, audience, orchestratorClientId, sandboxClientId } = yield* settings;
+      const verified = Effect.tryPromise({
+        try: () => jwtVerify(assertion, keys, { issuer, audience, algorithms: ["RS256"], requiredClaims: ["exp"] }),
+        // Every other JOSE error is the assertion's: forged, expired, for another application.
+        catch: (cause) =>
+          cause instanceof errors.JOSEError && !(cause instanceof errors.JWKSTimeout)
+            ? new AssertionRefused({ reason: cause.code })
+            : new SigningKeysUnavailable({ message: "Cloudflare Access's signing keys could not be fetched", cause }),
+      });
+      const { payload } = yield* Effect.catchTags(verified, {
+        AssertionRefused: (refused) => refuse(refused.reason),
+        SigningKeysUnavailable: (error) => Effect.die(error),
+      });
+      // A service token's JWT names its client ID and no person.
+      const { common_name: clientId, email } = yield* Effect.catch(Schema.decodeUnknownEffect(Claims)(payload), () =>
+        refuse("malformed claims"),
+      );
+      if (clientId !== undefined) {
+        if (clientId === orchestratorClientId) {
+          return Caller.Orchestrator();
+        }
+        if (clientId === sandboxClientId) {
+          return Caller.Sandbox();
+        }
+        return yield* refuse("another service token");
       }
-      return yield* refuse("another service token");
-    }
-    if (typeof email !== "string" || email === "") {
-      return yield* refuse("no email");
-    }
-    return Caller.Person({ email });
-  }),
-});
+      if (email === undefined || email === "") {
+        return yield* refuse("no email");
+      }
+      return Caller.Person({ email });
+    }),
+  });

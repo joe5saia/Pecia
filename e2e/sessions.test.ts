@@ -1,6 +1,7 @@
 import { expect, layer } from "@effect/vitest";
 import { CreateSessionResponse, tokenSecret } from "@pecia/wiki-api";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -28,7 +29,8 @@ const storedText = Effect.fnUntraced(function* () {
 });
 
 /** A remote URL with a token's secret in it, as git sends it. */
-const withToken = (remote: string, token: string) => remote.replace("://", `://x:${tokenSecret(token)}@`);
+const withToken = (remote: string, token: string) =>
+  remote.replace("://", `://x:${Redacted.value(tokenSecret(Redacted.make(token)))}@`);
 
 layer(ServerLive("sessions"), { excludeTestServices: true })("workspaces and sessions", (it) => {
   it.effect("creating a workspace gives main a first commit, and creating it again leaves main alone", () =>
@@ -112,7 +114,9 @@ layer(ServerLive("sessions"), { excludeTestServices: true })("workspaces and ses
       const a = yield* openSandbox("secrets");
       yield* a.commit("a.md", "from a\n");
       const tokens = yield* a.tokens;
-      const tokenSecrets = [tokens.forkWriteToken, tokens.mainReadToken].map((token) => tokenSecret(token));
+      const tokenSecrets = [tokens.forkWriteToken, tokens.mainReadToken].map((token) =>
+        Redacted.value(tokenSecret(Redacted.make(token))),
+      );
       const secrets = [...tokenSecrets, a.sessionKey];
       const find = Effect.fnUntraced(function* (where: string, patterns: ReadonlyArray<string>) {
         const found = yield* a.exec("grep", [

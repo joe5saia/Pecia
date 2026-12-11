@@ -1,6 +1,9 @@
+import { CommitSha } from "@pecia/wiki-api";
+import type { RemoteUrl } from "@pecia/wiki-api";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 
 // The three calls of git's smart HTTP protocol that a land makes itself: read a
 // ref, fetch the pack of what one commit has and another lacks, and push a pack.
@@ -8,10 +11,10 @@ import * as Redacted from "effect/Redacted";
 // objects of, which is what keeps a land from downloading the whole wiki.
 // https://git-scm.com/docs/http-protocol, https://git-scm.com/docs/pack-protocol
 
-export class SmartHttpError extends Data.TaggedError("SmartHttpError")<{
-  readonly operation: string;
-  readonly reason: string;
-}> {
+export class SmartHttpError extends Schema.TaggedError<SmartHttpError>()("SmartHttpError", {
+  operation: Schema.String,
+  reason: Schema.String,
+}) {
   override get message() {
     return `${this.operation} failed: ${this.reason}`;
   }
@@ -19,22 +22,26 @@ export class SmartHttpError extends Data.TaggedError("SmartHttpError")<{
 
 /** A repo's git remote and the Basic credentials for it. */
 export interface Endpoint {
-  readonly url: string;
+  readonly url: RemoteUrl;
   readonly username: string;
   readonly password: Redacted.Redacted;
 }
 
-export type FetchedPack =
-  | { readonly _tag: "Pack"; readonly pack: Uint8Array }
+export type FetchedPack = Data.TaggedEnum<{
+  Pack: { readonly pack: Uint8Array };
   /** The remote does not have the commit it was told we have, so it would send everything. Nothing was downloaded. */
-  | { readonly _tag: "NoCommonCommit" }
+  NoCommonCommit: {};
   /** The pack is over `maxBytes`. The download stopped there. */
-  | { readonly _tag: "TooLarge" };
+  TooLarge: {};
+}>;
+export const FetchedPack = Data.taggedEnum<FetchedPack>();
 
-export type Pushed =
-  | { readonly _tag: "Updated" }
+export type Pushed = Data.TaggedEnum<{
+  Updated: {};
   /** The remote unpacked the objects and refused to move the ref, e.g. because it is no longer at `from`. */
-  | { readonly _tag: "Rejected"; readonly reason: string };
+  Rejected: { readonly reason: string };
+}>;
+export const Pushed = Data.taggedEnum<Pushed>();
 
 /** What a function below throws; `request` turns it into a `SmartHttpError`. */
 class ProtocolError extends Error {}
@@ -104,6 +111,8 @@ const pktLines = async function* (body: ReadableStream<Uint8Array>): AsyncGenera
       throw new ProtocolError("the response ends inside a pkt-line");
     }
   } finally {
+    // The body is no longer read either way. A cancel that fails has nothing left to release, and what was
+    // read already stands, so its failure does not change the answer.
     await reader.cancel().catch(() => {});
   }
 };
@@ -113,7 +122,14 @@ const textOf = (payload: Uint8Array): string => decoder.decode(payload).replace(
 const authorization = (endpoint: Endpoint): string =>
   `Basic ${btoa(`${endpoint.username}:${Redacted.value(endpoint.password)}`)}`;
 
-/** Send one request of `service` and hand its response to `read`. Every way it can fail becomes a `SmartHttpError`. */
+/**
+ * Send one request of `service` and hand its response to `read`. Every way it can fail becomes a `SmartHttpError`.
+ *
+ * This is raw `fetch`, not Effect's HttpClient: it is the transport of a small adapter in the Worker, and `read`
+ * parses git's pkt-lines from the body's own `ReadableStream` as they arrive, so a large pack is never held whole
+ * and a stop cancels the download. This one function owns the boundary as a named effect with a typed error,
+ * which is what HttpClient would add.
+ */
 const request = <A>(
   operation: string,
   endpoint: Endpoint,
@@ -154,7 +170,7 @@ const bodyOf = (response: Response): ReadableStream<Uint8Array> => {
 };
 
 /** The commit `ref` points at on the remote, or `undefined` if the remote has no such ref. */
-export const advertised = (endpoint: Endpoint, ref: string): Effect.Effect<string | undefined, SmartHttpError> =>
+export const advertised = (endpoint: Endpoint, ref: string): Effect.Effect<CommitSha | undefined, SmartHttpError> =>
   request(`read ${ref}`, endpoint, { path: "info/refs?service=git-upload-pack" }, async (response) => {
     for await (const line of pktLines(bodyOf(response))) {
       if (line === "flush") {
@@ -163,7 +179,7 @@ export const advertised = (endpoint: Endpoint, ref: string): Effect.Effect<strin
       // `<sha> <ref>`, and on the first ref a NUL and the remote's capabilities.
       const [sha, name] = (textOf(line).split("\0")[0] ?? "").split(" ");
       if (name === ref && sha !== undefined) {
-        return sha;
+        return CommitSha.make(sha);
       }
     }
     return undefined;
@@ -175,7 +191,7 @@ export const advertised = (endpoint: Endpoint, ref: string): Effect.Effect<strin
  */
 export const fetchPack = (
   endpoint: Endpoint,
-  options: { readonly want: string; readonly have: string; readonly maxBytes: number },
+  options: { readonly want: CommitSha; readonly have: CommitSha; readonly maxBytes: number },
 ): Effect.Effect<FetchedPack, SmartHttpError> =>
   request(
     `fetch ${options.want}`,

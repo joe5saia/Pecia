@@ -1,10 +1,18 @@
 import { McpTools, NotFound, ToolFailure, toolFailureOf, workspaceOfSession } from "@pecia/wiki-api";
-import type { Author, Thread, PrincipalId, ThreadSummary, ToolErrorTag, WorkspaceName } from "@pecia/wiki-api";
+import type {
+  Author,
+  Thread,
+  PrincipalId,
+  RemoteUrl,
+  SessionId,
+  ThreadSummary,
+  ToolErrorTag,
+  WorkspaceName,
+} from "@pecia/wiki-api";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Data from "effect/Data";
+import type * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
-import * as Redacted from "effect/Redacted";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as McpProtocol from "effect/ai/McpProtocol";
@@ -216,7 +224,7 @@ export const Tools = Toolkit.make(
 );
 
 /** A cursor that is not one a page answered. */
-class InvalidCursor extends Data.TaggedError("InvalidCursor")<{}> {
+class InvalidCursor extends Schema.TaggedError<InvalidCursor>()("InvalidCursor", {}) {
   override get message(): string {
     return "the cursor is not one a page answered";
   }
@@ -314,9 +322,9 @@ const shellQuote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
 /** The commands that install pecia-git-credential and clone a session's fork with it (docs/mcp.md, "pecia-git-credential"). */
 const setupOf = Effect.fnUntraced(function* (session: {
-  readonly sessionId: string;
-  readonly forkRemote: string;
-  readonly mainRemote: string;
+  readonly sessionId: SessionId;
+  readonly forkRemote: RemoteUrl;
+  readonly mainRemote: RemoteUrl;
 }) {
   const { origin } = yield* OAuth;
   const digest = yield* sha256Hex(gitCredentialScript);
@@ -339,35 +347,33 @@ const setupOf = Effect.fnUntraced(function* (session: {
  * `ToolFailure` (RE-3), and each call is logged once as `mcp.tool` with no
  * user content (OB-1, OB-2).
  */
-const handler =
-  <I, A, E extends { readonly _tag: ToolErrorTag; readonly message: string }, R>(
-    name: Name,
-    run: (input: I) => Effect.Effect<A, E, R>,
-  ) =>
-  (input: I) =>
-    Effect.gen(function* () {
-      const started = yield* Clock.currentTimeMillis;
-      const reference = yield* randomHex(8);
-      const log = (result: string, code?: string) =>
-        Effect.flatMap(Clock.currentTimeMillis, (now) =>
-          Effect.annotateLogs(Effect.logInfo("mcp.tool"), {
-            event: "mcp.tool",
-            tool: name,
-            result,
-            durationMs: now - started,
-            reference,
-            ...(code === undefined ? {} : { code }),
-          }),
-        );
-      return yield* run(input).pipe(
-        Effect.tap(() => log("success")),
-        Effect.catch((error) => {
-          const failure = toolFailureOf(error, specs[name].write, reference);
-          const unknown = failure.code === "Unavailable" && specs[name].write;
-          return Effect.andThen(log(unknown ? "outcome_unknown" : "failure", failure.code), Effect.fail(failure));
+const handler = <I, A, E extends { readonly _tag: ToolErrorTag; readonly message: string }, R>(
+  name: Name,
+  run: (input: I) => Effect.Effect<A, E, R>,
+) =>
+  Effect.fn(`Mcp.${name}`)(function* (input: I) {
+    const started = yield* Clock.currentTimeMillis;
+    const reference = yield* randomHex(8);
+    const log = (result: string, code?: string) =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
+        Effect.annotateLogs(Effect.logInfo("mcp.tool"), {
+          event: "mcp.tool",
+          tool: name,
+          result,
+          durationMs: now - started,
+          reference,
+          ...(code === undefined ? {} : { code }),
         }),
       );
-    });
+    return yield* run(input).pipe(
+      Effect.tap(() => log("success")),
+      Effect.catch((error) => {
+        const failure = toolFailureOf(error, specs[name].write, reference);
+        const unknown = failure.code === "Unavailable" && specs[name].write;
+        return Effect.andThen(log(unknown ? "outcome_unknown" : "failure", failure.code), Effect.fail(failure));
+      }),
+    );
+  });
 
 /** The workspace a session belongs to, with its name. */
 const sessionWorkspace = (workspaces: Workspaces["Service"], sessionId: Parameters<typeof workspaceOfSession>[0]) => {
@@ -376,7 +382,7 @@ const sessionWorkspace = (workspaces: Workspaces["Service"], sessionId: Paramete
 };
 
 /** Run `call` as the session's agent, for the principal that started it. */
-const asAgent = Effect.fnUntraced(function* <A, E, R>(
+const asAgent = Effect.fn("Mcp.asAgent")(function* <A, E, R>(
   workspaces: Workspaces["Service"],
   sessionId: Parameters<typeof workspaceOfSession>[0],
   call: (workspace: RemoteWorkspace, author: Author, name: WorkspaceName) => Effect.Effect<A, E, R>,
@@ -568,9 +574,10 @@ const ToolCall = Schema.Struct({
 });
 
 /** What the checks in front of /mcp decided: a refusal to answer, or the grant to run the call with. */
-export type Admission =
-  | { readonly _tag: "Refused"; readonly response: HttpServerResponse.HttpServerResponse }
-  | { readonly _tag: "Admitted"; readonly grant: McpGrant["Service"] };
+export type Admission = Data.TaggedEnum<{
+  Refused: { readonly response: HttpServerResponse.HttpServerResponse };
+  Admitted: { readonly grant: McpGrant["Service"] };
+}>;
 
 const refuse = (response: HttpServerResponse.HttpServerResponse): Admission => ({ _tag: "Refused", response });
 
@@ -602,12 +609,10 @@ export const admit = Effect.fn("Mcp.admit")(function* (
       }),
     );
   }
-  // The provider's API takes the token's text.
-  const checked = yield* Effect.result(
-    Effect.tryPromise({ try: () => oauth.verify(Redacted.value(bearer)), catch: () => "unreachable" as const }),
-  );
+  const checked = yield* Effect.result(oauth.verify(bearer));
   // KV out of reach is nobody's fault: the client tries again.
   if (checked._tag === "Failure") {
+    yield* Effect.logWarning(checked.failure.message, { cause: checked.failure.cause });
     return refuse(rpcRefusal(503, "try again in a few seconds", { "retry-after": "5" }));
   }
   const verified = checked.success;
@@ -622,6 +627,8 @@ export const admit = Effect.fn("Mcp.admit")(function* (
     return refuse(rpcRefusal(403, "your principal no longer has access to pecia"));
   }
   // The body is read once and kept, so the MCP server reads it again after this.
+  // A body that cannot be read names no tool, so no scope is checked for it here: the MCP server
+  // reads the body again and answers that failure itself.
   const text = yield* Effect.orElseSucceed(request.text, () => "");
   const call = Schema.decodeUnknownOption(Schema.fromJsonString(ToolCall))(text);
   const needed = call._tag === "Some" ? scopeOf(call.value.params.name) : undefined;

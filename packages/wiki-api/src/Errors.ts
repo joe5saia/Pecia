@@ -1,4 +1,6 @@
 import * as Schema from "effect/Schema";
+import { CommentId } from "./Comments.ts";
+import { IdempotencyKey } from "./Mcp.ts";
 import { EndedSessionState, SessionId } from "./Schemas.ts";
 
 // Error responses of the Control Worker API (docs/mvp.md, "Control Worker API").
@@ -96,7 +98,7 @@ export class AnchorMismatch extends Schema.TaggedError<AnchorMismatch>()(
  */
 export class NotYourComment extends Schema.TaggedError<NotYourComment>()(
   "NotYourComment",
-  { commentId: Schema.String, action: Schema.Literals(["edit", "delete"]) },
+  { commentId: CommentId, action: Schema.Literals(["edit", "delete"]) },
   { httpApiStatus: 403 },
 ) {
   override get message(): string {
@@ -197,7 +199,7 @@ export class ForbiddenOrigin extends Schema.TaggedError<ForbiddenOrigin>()(
 /** 422: an idempotency key already names a request with other input. */
 export class IdempotencyKeyReuse extends Schema.TaggedError<IdempotencyKeyReuse>()(
   "IdempotencyKeyReuse",
-  { key: Schema.String },
+  { key: IdempotencyKey },
   { httpApiStatus: 422 },
 ) {
   override get message(): string {

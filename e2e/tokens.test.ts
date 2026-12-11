@@ -2,6 +2,7 @@ import { expect, layer } from "@effect/vitest";
 import { TokenResponse, tokenSecret } from "@pecia/wiki-api";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import { Server, ServerLive } from "./support/Server.ts";
@@ -91,7 +92,10 @@ layer(ServerLive("tokens", { sandboxTokenTtl: `${ttlSeconds} seconds` }), { excl
         const { forkWriteToken } = Schema.decodeUnknownSync(TokenResponse)(minted.body);
         yield* a.write("a.md", "after the end\n");
         yield* a.git("commit", "--all", "--message", "After the end");
-        const remote = a.forkRemote.replace("://", `://x:${tokenSecret(forkWriteToken)}@`);
+        const remote = a.forkRemote.replace(
+          "://",
+          `://x:${Redacted.value(tokenSecret(Redacted.make(forkWriteToken)))}@`,
+        );
         expect((yield* a.exec("git", ["-C", "docs", "push", remote, "HEAD:main"])).exitCode).not.toBe(0);
         expect(yield* server.artifacts.git(a.fork, "rev-parse", "refs/heads/main")).toBe(unlanded);
         expect(yield* api("POST", `/sessions/${a.sessionId}/token`, { as: asSandbox(a) })).toMatchObject({

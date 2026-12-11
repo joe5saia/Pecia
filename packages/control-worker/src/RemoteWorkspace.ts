@@ -3,7 +3,7 @@ import { RpcCallError } from "alchemy/Rpc";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import type { RemoteWorkspace } from "./Handlers.ts";
-import type { Workspace } from "./Workspace.ts";
+import type { WorkspaceService } from "./Workspace.ts";
 
 // A workspace reached over Durable Object RPC. Alchemy types a stub's methods
 // with the workspace's own errors, but a call can also fail on the way: the
@@ -13,7 +13,7 @@ import type { Workspace } from "./Workspace.ts";
 
 /** A Durable Object stub of a workspace, with the failure every call over RPC can have. */
 export type Stub = {
-  readonly [Method in keyof RemoteWorkspace]: Workspace[Method] extends (
+  readonly [Method in keyof RemoteWorkspace]: WorkspaceService[Method] extends (
     ...args: infer Args
   ) => Effect.Effect<infer A, infer E>
     ? (...args: Args) => Effect.Effect<A, E | RpcCallError>
@@ -51,8 +51,8 @@ export const overRpc = (stub: Stub): RemoteWorkspace => ({
   startSession: (name, request, binding, once) => reached(stub.startSession(name, request, binding, once)),
   getSession: (sessionId) => reached(stub.getSession(sessionId)),
   bindingOf: (sessionId) => reached(stub.bindingOf(sessionId)),
-  issueGitToken: (sessionId, holder, tokenHash, expiresAtMs) =>
-    reached(stub.issueGitToken(sessionId, holder, tokenHash, expiresAtMs)),
+  issueGitToken: (sessionId, holder, tokenHash, expiresAt) =>
+    reached(stub.issueGitToken(sessionId, holder, tokenHash, expiresAt)),
   gitCredential: (sessionId, tokenHash, remote) => reached(stub.gitCredential(sessionId, tokenHash, remote)),
   sessionAuthorAs: (sessionId, principal) => reached(stub.sessionAuthorAs(sessionId, principal)),
   landAs: (sessionId, principal, expectedForkHead) => reached(stub.landAs(sessionId, principal, expectedForkHead)),

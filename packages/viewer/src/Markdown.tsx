@@ -10,7 +10,7 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
 import { fileUrl } from "./api.ts";
-import { isMarkdown, resolveLink } from "./paths.ts";
+import { isMarkdown, resolveLink, Target } from "./paths.ts";
 import { fileHref, onLinkClick } from "./router.ts";
 
 // How a wiki page is rendered. Pages are written by agents, so their HTML is
@@ -221,37 +221,35 @@ const components = (page: Page): Components => ({
     if (target === undefined) {
       return <span title={`Not in this wiki: ${href ?? ""}`}>{children}</span>;
     }
-    if (target._tag === "External") {
-      return (
-        <a {...rest} href={target.href} target="_blank" rel="noreferrer noopener">
+    return Target.$match(target, {
+      External: ({ href: external }) => (
+        <a {...rest} href={external} target="_blank" rel="noreferrer noopener">
           {children}
         </a>
-      );
-    }
-    if (target._tag === "Anchor") {
-      return (
+      ),
+      Anchor: ({ hash }) => (
         <a
           {...rest}
-          href={`#${target.hash}`}
+          href={`#${hash}`}
           onClick={(event) => {
-            if (scrollToAnchor(target.hash)) {
+            if (scrollToAnchor(hash)) {
               event.preventDefault();
             }
           }}
         >
           {children}
         </a>
-      );
-    }
-    // A page opens in the viewer; any other file opens as itself.
-    const link = isMarkdown(target.path)
-      ? fileHref(page.ws, target.path, page.at, target.hash)
-      : fileUrl(page.ws, page.sha, target.path);
-    return (
-      <a {...rest} href={link} onClick={isMarkdown(target.path) ? onLinkClick(link) : undefined}>
-        {children}
-      </a>
-    );
+      ),
+      File: ({ path, hash }) => {
+        // A page opens in the viewer; any other file opens as itself.
+        const link = isMarkdown(path) ? fileHref(page.ws, path, page.at, hash) : fileUrl(page.ws, page.sha, path);
+        return (
+          <a {...rest} href={link} onClick={isMarkdown(path) ? onLinkClick(link) : undefined}>
+            {children}
+          </a>
+        );
+      },
+    });
   },
   img: ({ src, alt, node: _node, ...rest }) => {
     const target = typeof src === "string" ? resolveLink(page.path, src) : undefined;

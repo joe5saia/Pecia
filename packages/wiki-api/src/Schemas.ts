@@ -1,4 +1,5 @@
 import * as DateTime from "effect/DateTime";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 // Request and response bodies of the Control Worker API (docs/mvp.md).
@@ -68,7 +69,10 @@ export type RemoteUrl = typeof RemoteUrl.Type;
  * Git Basic auth takes only the secret of an Artifacts token: the token
  * (`art_v1_<secret>?expires=<unix_seconds>`) without its `?expires=` suffix.
  */
-export const tokenSecret = (token: string): string => token.split("?expires=")[0] ?? token;
+export const tokenSecret = (token: Redacted.Redacted): Redacted.Redacted => {
+  const text = Redacted.value(token);
+  return Redacted.make(text.split("?expires=")[0] ?? text);
+};
 
 /**
  * - `active`: the sandbox can push to its fork and land.
@@ -87,28 +91,30 @@ export const EndedSessionState = Schema.Literals(["closed", "parked", "deleted"]
 export type EndedSessionState = typeof EndedSessionState.Type;
 
 export const CreateWorkspaceRequest = Schema.Struct({ name: WorkspaceName });
-export type CreateWorkspaceRequest = typeof CreateWorkspaceRequest.Type;
+export interface CreateWorkspaceRequest extends Schema.Schema.Type<typeof CreateWorkspaceRequest> {}
 
 export const CreateWorkspaceResponse = Schema.Struct({
   workspace: WorkspaceName,
   mainRemote: RemoteUrl,
 });
-export type CreateWorkspaceResponse = typeof CreateWorkspaceResponse.Type;
+export interface CreateWorkspaceResponse extends Schema.Schema.Type<typeof CreateWorkspaceResponse> {}
 
 const Label = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(200));
 
 export const CreateSessionRequest = Schema.Struct({ agent: Label, model: Label });
-export type CreateSessionRequest = typeof CreateSessionRequest.Type;
+export interface CreateSessionRequest extends Schema.Schema.Type<typeof CreateSessionRequest> {}
 
 /** A new session, as its workspace creates it. */
 export const SessionCreated = Schema.Struct({
   sessionId: SessionId,
   /** Returned only here. The service stores a hash of it. */
+  // Not `Schema.Redacted`: this is also what the workspace's Durable Object answers over RPC, which a
+  // `Redacted` does not survive. A client makes it `Redacted` where it reads it.
   sessionKey: Schema.String,
   forkRemote: RemoteUrl,
   mainRemote: RemoteUrl,
 });
-export type SessionCreated = typeof SessionCreated.Type;
+export interface SessionCreated extends Schema.Schema.Type<typeof SessionCreated> {}
 
 export const CreateSessionResponse = Schema.Struct({
   ...SessionCreated.fields,
@@ -118,18 +124,20 @@ export const CreateSessionResponse = Schema.Struct({
    * It opens the sandbox endpoints only, and only with a session key.
    */
   accessClientId: Schema.String,
+  // Plain text on the wire, like `sessionKey`; the sandbox reads it as `Redacted` (`ACCESS_CLIENT_SECRET`).
   accessClientSecret: Schema.String,
 });
-export type CreateSessionResponse = typeof CreateSessionResponse.Type;
+export interface CreateSessionResponse extends Schema.Schema.Type<typeof CreateSessionResponse> {}
 
 export const TokenResponse = Schema.Struct({
   /** Artifacts tokens, `art_v1_<secret>?expires=<unix_seconds>`. */
+  // Not `Schema.Redacted`, for the reason given at `sessionKey`: the workspace answers these over RPC.
   forkWriteToken: Schema.String,
   mainReadToken: Schema.String,
   /** When the first of the two tokens expires. */
   expiresAt: Timestamp,
 });
-export type TokenResponse = typeof TokenResponse.Type;
+export interface TokenResponse extends Schema.Schema.Type<typeof TokenResponse> {}
 
 export const LandResponse = Schema.Union([
   Schema.Struct({ status: Schema.Literal("landed"), sha: CommitSha }),
@@ -140,7 +148,7 @@ export type LandResponse = typeof LandResponse.Type;
 
 /** Ending a session leaves it `closed` or `parked`; a closed one becomes `deleted` later (see `SessionState`). */
 export const EndSessionResponse = Schema.Struct({ state: Schema.Literals(["closed", "parked"]) });
-export type EndSessionResponse = typeof EndSessionResponse.Type;
+export interface EndSessionResponse extends Schema.Schema.Type<typeof EndSessionResponse> {}
 
 export const SessionSummary = Schema.Struct({
   sessionId: SessionId,
@@ -149,7 +157,7 @@ export const SessionSummary = Schema.Struct({
   createdAt: Timestamp,
   lastActiveAt: Timestamp,
 });
-export type SessionSummary = typeof SessionSummary.Type;
+export interface SessionSummary extends Schema.Schema.Type<typeof SessionSummary> {}
 
 export const ListSessionsResponse = Schema.Array(SessionSummary);
 export type ListSessionsResponse = typeof ListSessionsResponse.Type;
@@ -178,20 +186,20 @@ export const Commit = Schema.Struct({
   author: Schema.String,
   committedAt: Timestamp,
 });
-export type Commit = typeof Commit.Type;
+export interface Commit extends Schema.Schema.Type<typeof Commit> {}
 
 export const WorkspaceSummary = Schema.Struct({
   name: WorkspaceName,
   /** The time of the last push to main, or of its creation if nothing was pushed. */
   updatedAt: Timestamp,
 });
-export type WorkspaceSummary = typeof WorkspaceSummary.Type;
+export interface WorkspaceSummary extends Schema.Schema.Type<typeof WorkspaceSummary> {}
 
 export const ListWorkspacesResponse = Schema.Array(WorkspaceSummary);
 export type ListWorkspacesResponse = typeof ListWorkspacesResponse.Type;
 
 export const FileEntry = Schema.Struct({ path: FilePath, sha: BlobSha });
-export type FileEntry = typeof FileEntry.Type;
+export interface FileEntry extends Schema.Schema.Type<typeof FileEntry> {}
 
 export const TreeResponse = Schema.Struct({
   workspace: WorkspaceName,
@@ -201,7 +209,7 @@ export const TreeResponse = Schema.Struct({
   /** Whether the commit has more files than a tree read returns. */
   truncated: Schema.Boolean,
 });
-export type TreeResponse = typeof TreeResponse.Type;
+export interface TreeResponse extends Schema.Schema.Type<typeof TreeResponse> {}
 
 /** Main's commits, newest first, following first parents. */
 export const HistoryResponse = Schema.Array(Commit);
@@ -212,4 +220,4 @@ export const CurrentReader = Schema.Struct({
   /** Whether the reader may publish edits of pages (docs/editing.md, "Auth"). */
   editor: Schema.Boolean,
 });
-export type CurrentReader = typeof CurrentReader.Type;
+export interface CurrentReader extends Schema.Schema.Type<typeof CurrentReader> {}

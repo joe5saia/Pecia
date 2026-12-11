@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 
 /** A workload identity that acts for a principal: the issuer, and the user it names in `userClaim`. */
 export const WorkloadIdentity = Schema.Struct({ issuer: Schema.String, user: Schema.String });
-export type WorkloadIdentity = typeof WorkloadIdentity.Type;
+export interface WorkloadIdentity extends Schema.Schema.Type<typeof WorkloadIdentity> {}
 
 export const Principal = Schema.Struct({
   /** Stable and never reused: grants, session bindings and comments keep it. */
@@ -20,7 +20,7 @@ export const Principal = Schema.Struct({
   email: Schema.String,
   workloads: Schema.Array(WorkloadIdentity),
 });
-export type Principal = typeof Principal.Type;
+export interface Principal extends Schema.Schema.Type<typeof Principal> {}
 
 /**
  * The principals as JSON in `PECIA_PRINCIPALS`, set where the deploy
@@ -80,7 +80,7 @@ export const make = Effect.fn("Principals.make")(function* (
   if (principals.some((principal) => principal.id === "orchestrator")) {
     return yield* Effect.die(new Error("no principal may have the id 'orchestrator'"));
   }
-  return {
+  return Principals.of({
     byEmail: (email) => principals.find((principal) => principal.email.toLowerCase() === email.toLowerCase()),
     byId: (id) => principals.find((principal) => principal.id === id),
     byWorkload: (issuer, user) =>
@@ -88,5 +88,5 @@ export const make = Effect.fn("Principals.make")(function* (
         principal.workloads.some((identity) => workloadKey(identity) === `${issuer} ${user}`),
       ),
     issuer: (issuer) => issuers.find((entry) => entry.issuer === issuer),
-  };
+  });
 });

@@ -6,7 +6,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { Access } from "../Access.ts";
 import { Workspaces } from "../Handlers.ts";
-import { authorize, canonical, exchange, gitEndpoint, isGitExchange, OAuth, scopes, Unreachable } from "../OAuth.ts";
+import { authorize, canonical, exchange, gitEndpoint, isGitExchange, OAuth, scopes } from "../OAuth.ts";
 import { gitCredentialScript } from "./GitCredential.ts";
 import { setupPage } from "./Instructions.ts";
 
@@ -109,10 +109,7 @@ export const route = Effect.fn("Mcp.route")(
         return yield* exchange(form, (sessionId) => workspaces.get(workspaceOfSession(sessionId)));
       }
     }
-    const served = yield* Effect.tryPromise({
-      try: () => oauth.serve(web),
-      catch: () => new Unreachable({ message: "the OAuth provider could not reach its storage" }),
-    });
+    const served = yield* oauth.serve(web);
     if (path === "/.well-known/oauth-authorization-server" && served.ok) {
       // RFC 8414 §2: a member the server does not support is left out, but the
       // library answers `registration_endpoint: null`, which strict clients reject.

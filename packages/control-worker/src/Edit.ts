@@ -1,5 +1,6 @@
 import { ArtifactsUnavailable, Conflict, maxPageBytes, maxUploadBytes, PageRefused } from "@pecia/wiki-api";
 import type { BlobSha, FilePath, PageChange } from "@pecia/wiki-api";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import type { NewEntry, NewTree } from "./Git.ts";
@@ -25,14 +26,21 @@ export type Change =
 
 /** The paths a change names: the one it writes or deletes, or the two of a move. */
 export const pathsOf = (change: Change): ReadonlyArray<FilePath> =>
-  change._tag === "Move" ? [change.from, change.to] : [change.path];
+  Match.valueTags(change, {
+    Write: ({ path }) => [path],
+    Move: ({ from, to }) => [from, to],
+    Delete: ({ path }) => [path],
+    Upload: ({ path }) => [path],
+  });
 
 /** What happens at one path. A move is two of them: its file is taken from one path and put at another. */
-type Step =
-  | { readonly _tag: "Put"; readonly path: FilePath; readonly expected: BlobSha | null; readonly change: Change }
-  | { readonly _tag: "Remove"; readonly path: FilePath; readonly expected: BlobSha }
+type Step = Data.TaggedEnum<{
+  Put: { readonly path: FilePath; readonly expected: BlobSha | null; readonly change: Change };
+  Remove: { readonly path: FilePath; readonly expected: BlobSha };
   /** `file` is the entry the move found at its `from`. */
-  | { readonly _tag: "Place"; readonly path: FilePath; readonly file: FileEntry };
+  Place: { readonly path: FilePath; readonly file: FileEntry };
+}>;
+const Step = Data.taggedEnum<Step>();
 
 /** A file of main: a page, or any other file an edit may move or delete. */
 type FileEntry = Extract<TreeEntry, { readonly type: "blob" | "exec" | "symlink" }> & {
@@ -132,12 +140,12 @@ const byName = (pending: ReadonlyArray<Pending>) => Map.groupBy(pending, (item) 
  * - `Conflict`: a page is not at the hash its change expected, or something is where a move would put its file.
  * - `PageRefused`: a page's content or place is one the service does not commit.
  */
-export const plan = (
+export const plan = Effect.fn("Edit.plan")(function* (
   root: ReadonlyArray<TreeEntry>,
   changes: ReadonlyArray<Change>,
   /** The entries of a directory of main, or `undefined` if main does not have it. */
   readTree: (sha: TreeSha) => Effect.Effect<ReadonlyArray<TreeEntry> | undefined, ArtifactsUnavailable>,
-): Effect.Effect<NewTree, Conflict | PageRefused | ArtifactsUnavailable> => {
+): Effect.fn.Return<NewTree, Conflict | PageRefused | ArtifactsUnavailable> {
   // A move reads the directories of its `from` twice: to find the file, then to take it out.
   const read = new Map<TreeSha, ReadonlyArray<TreeEntry>>();
   const entriesOf = Effect.fnUntraced(function* (
@@ -196,7 +204,7 @@ export const plan = (
     current: TreeEntry | undefined,
     step: Step,
   ): Effect.fn.Return<ReadonlyArray<NewEntry>, Conflict | PageRefused> {
-    return yield* Match.valueTags(step, {
+    return yield* Step.$match(step, {
       Put: Effect.fnUntraced(function* ({ path, expected, change }) {
         yield* placeOf(path);
         const content = yield* contentOf(change);
@@ -251,7 +259,7 @@ export const plan = (
       if (first === undefined) {
         return yield* Effect.die(new Error("a directory with no change below it"));
       }
-      return yield* Match.valueTags(first.step, {
+      return yield* Step.$match(first.step, {
         Put: ({ path, expected }) =>
           expected === null
             ? Effect.fail(refused(path, "not_a_file"))
@@ -329,11 +337,9 @@ export const plan = (
         ]),
     });
 
-  return Effect.gen(function* () {
-    const steps = yield* Effect.forEach(changes, (change) => stepsOf(change));
-    return yield* entries(
-      root,
-      steps.flat().map((step) => ({ step, segments: segmentsOf(step.path) })),
-    );
-  });
-};
+  const steps = yield* Effect.forEach(changes, (change) => stepsOf(change));
+  return yield* entries(
+    root,
+    steps.flat().map((step) => ({ step, segments: segmentsOf(step.path) })),
+  );
+});

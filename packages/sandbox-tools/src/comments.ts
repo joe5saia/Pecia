@@ -1,5 +1,5 @@
-import { FilePath, locate, CommentId, ThreadId, unitIndex } from "@pecia/wiki-api";
-import type { AnchorRequest, Author, Thread, ThreadList } from "@pecia/wiki-api";
+import { Author, FilePath, locate, CommentId, ThreadId, unitIndex } from "@pecia/wiki-api";
+import type { AnchorRequest, Thread, ThreadList } from "@pecia/wiki-api";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Match from "effect/Match";
@@ -54,7 +54,7 @@ const bodyOf = Effect.fnUntraced(function* (argument: string | undefined) {
 });
 
 const authorName = (author: Author): string =>
-  Match.valueTags(author, {
+  Author.match(author, {
     Person: ({ name }) => `${name} (person)`,
     Agent: ({ agent, model }) => `${agent} ${model} (agent)`,
   });
@@ -94,7 +94,7 @@ const describe = (thread: Thread, text: string | undefined): ReadonlyArray<strin
 ];
 
 /** Every thread, each with its page as it is in the checkout. */
-const printThreads = Effect.fnUntraced(function* (dir: string, threads: ThreadList) {
+const printThreads = Effect.fn("comments.printThreads")(function* (dir: string, threads: ThreadList) {
   const fs = yield* FileSystem.FileSystem;
   const blocks = yield* Effect.forEach(threads, (thread) =>
     Effect.map(
@@ -145,7 +145,7 @@ runTool(
       return 0;
     });
 
-    const setState = Effect.fnUntraced(function* (state: "open" | "resolved") {
+    const setState = Effect.fn("comments.setState")(function* (state: "open" | "resolved") {
       const thread = yield* decodeThreadId(rest[0]);
       const note = rest[1];
       const changed = yield* client.setThreadStateInSession({

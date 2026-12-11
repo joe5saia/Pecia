@@ -4,10 +4,12 @@ import type { Timestamp } from "@pecia/wiki-api";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
-import { TokenId, treeEntry, TreeSha } from "./Repos.ts";
-import type { RepoName, RepoSummary, Repos } from "./Repos.ts";
+import * as Stream from "effect/Stream";
+import { Repos, TokenId, treeEntry, TreeSha } from "./Repos.ts";
+import type { RepoName, RepoSummary } from "./Repos.ts";
 
 // Repos over the Cloudflare Artifacts Worker binding.
 //
@@ -56,52 +58,58 @@ const taking = <A, B>(
 const revokePasses = 20;
 
 /**
- * Revoke the repo's active tokens, and list again until a listing shows none.
- * Answers whether it got there within `passes` listings.
+ * One pass: list the repo's active tokens and revoke them. Answers whether the listing showed none.
  */
-const revokeActive: (
-  repo: Cloudflare.Artifacts.RepoClient,
-  passes: number,
-) => Effect.Effect<boolean, ArtifactsError, RuntimeContext> = Effect.fnUntraced(function* (repo, passes) {
+const revokePass = Effect.fn("ArtifactsRepos.revokePass")(function* (repo: Cloudflare.Artifacts.RepoClient) {
   const active = yield* taking(repo.listTokens(), ({ tokens }) =>
     tokens.filter((token) => token.state === "active").map((token) => TokenId.make(token.id)),
   );
-  if (active.length === 0) {
-    return true;
-  }
-  if (passes === 0) {
-    return false;
-  }
   yield* Effect.forEach(active, (tokenId) => repo.revokeToken(tokenId), { discard: true });
-  return yield* revokeActive(repo, passes - 1);
+  return active.length === 0;
 });
+
+/**
+ * Revoke the repo's active tokens, and list again until a listing shows none.
+ * Answers whether it got there within `passes` further listings.
+ */
+const revokeActive = (
+  repo: Cloudflare.Artifacts.RepoClient,
+  passes: number,
+): Effect.Effect<boolean, ArtifactsError, RuntimeContext> =>
+  Effect.repeat(revokePass(repo), { until: (done) => done, times: passes });
 
 /** `list` answers this many repos per page at most. */
 const listPageSize = 200;
 
-/** The repos from `cursor` on, one page per call. */
-const listFrom: (
+/** One page of repos from `cursor` on, with the cursor of the next page if there is one. */
+const listPage = Effect.fn("ArtifactsRepos.listPage")(function* (
   artifacts: Cloudflare.Artifacts.ReadWriteNamespaceClient,
   cursor: string | undefined,
-) => Effect.Effect<ReadonlyArray<RepoSummary>, ArtifactsError, RuntimeContext> = Effect.fnUntraced(
-  function* (artifacts, cursor) {
-    const page = yield* taking(
-      artifacts.list(cursor === undefined ? { limit: listPageSize } : { limit: listPageSize, cursor }),
-      (listed) => ({
-        repos: listed.repos.map((repo): RepoSummary => ({
-          name: repo.name,
-          createdAt: timeOf(repo.createdAt),
-          lastPushAt: repo.lastPushAt === null ? undefined : timeOf(repo.lastPushAt),
-        })),
-        next: listed.cursor,
-      }),
-    );
-    if (page.next === undefined || page.repos.length === 0) {
-      return page.repos;
-    }
-    return [...page.repos, ...(yield* listFrom(artifacts, page.next))];
-  },
-);
+) {
+  const page = yield* taking(
+    artifacts.list(cursor === undefined ? { limit: listPageSize } : { limit: listPageSize, cursor }),
+    (listed) => ({
+      repos: listed.repos.map((repo): RepoSummary => ({
+        name: repo.name,
+        createdAt: timeOf(repo.createdAt),
+        lastPushAt: repo.lastPushAt === null ? undefined : timeOf(repo.lastPushAt),
+      })),
+      next: listed.cursor,
+    }),
+  );
+  const next = page.next === undefined || page.repos.length === 0 ? Option.none() : Option.some(page.next);
+  return [page.repos, next] as const;
+});
+
+/** Every repo, read a page at a time. */
+const listAll = (
+  artifacts: Cloudflare.Artifacts.ReadWriteNamespaceClient,
+): Effect.Effect<ReadonlyArray<RepoSummary>, ArtifactsError, RuntimeContext> =>
+  Stream.runCollect(
+    Stream.paginate<string | undefined, RepoSummary, ArtifactsError, RuntimeContext>(undefined, (cursor) =>
+      listPage(artifacts, cursor),
+    ),
+  );
 
 /** A read of a repo that is not there answers `missing`, like a read of an object that is not there. */
 const orMissing = <A, B>(
@@ -155,7 +163,7 @@ export const make = (
         Effect.provide(context),
       );
 
-    return {
+    return Repos.of({
       ensure: (name) =>
         call(
           "create",
@@ -213,7 +221,7 @@ export const make = (
             })),
           ),
         ),
-      list: () => call("list", listFrom(artifacts, undefined)),
+      list: () => call("list", listAll(artifacts)),
       log: (name, { ref, limit }) =>
         call(
           "log",
@@ -287,6 +295,6 @@ export const make = (
                   }),
                 ),
         ),
-    };
+    });
   });
 };
