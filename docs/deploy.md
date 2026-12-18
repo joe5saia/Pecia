@@ -29,7 +29,7 @@ You need:
 - A Cloudflare account. Artifacts only runs on the [Workers Paid plan](https://developers.cloudflare.com/workers/platform/pricing/) ($5 a month).
 - A domain whose DNS is on Cloudflare, in the same account. A subdomain of a domain you already have there is fine.
 - A GitHub account to fork into.
-- On your machine: git, [jq](https://jqlang.org/), Node 26.13.1 or later, and [pnpm](https://pnpm.io/installation). pnpm switches itself to the version `package.json` pins.
+- On your machine: git, [jq](https://jqlang.org/), Node 26.15.1 or later, and [pnpm](https://pnpm.io/installation). pnpm switches itself to the version `package.json` pins.
 
 ## 1. Fork and clone
 
