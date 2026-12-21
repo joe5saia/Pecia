@@ -101,6 +101,9 @@ export default defineConfig({
     "react/react-in-jsx-scope": "off",
     // they read `Effect.catch(effect, f)` as a `Promise.catch` with two arguments.
     "promise/valid-params": "off",
+    // A focusable `separator` is a widget in ARIA (a splitter, like the comments resizer, which
+    // takes the arrow keys); the rule counts every separator as static. `tabpanel` is its default.
+    "jsx-a11y/no-noninteractive-tabindex": ["error", { roles: ["tabpanel", "separator"] }],
   },
   overrides: [
     ...(cloudflare.overrides ?? []),
