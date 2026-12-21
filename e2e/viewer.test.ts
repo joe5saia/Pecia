@@ -144,6 +144,44 @@ layer(ServerLive("viewer"), { excludeTestServices: true })("the viewer", (it) =>
     }),
   );
 
+  it.effect("a person sees a Mermaid diagram drawn, its HTML as text, and a broken one as its source", () =>
+    Effect.gen(function* () {
+      const server = yield* Server;
+      yield* createWorkspace("diagrams");
+      const agent = yield* openSandbox("diagrams");
+      yield* agent.commit(
+        "README.md",
+        [
+          "# Diagrams",
+          "",
+          "```mermaid",
+          "flowchart LR",
+          '  start["Start <img src=x onerror=alert(1)>"] --> finish[Finish]',
+          "```",
+          "",
+          "```mermaid",
+          "flowchart LR",
+          "  broken[[[",
+          "```",
+          "",
+        ].join("\n"),
+      );
+      yield* agent.git("push", "origin", "HEAD:main");
+      expect((yield* agent.land).exitCode).toBe(0);
+
+      const page = yield* signedIn(ada);
+      yield* step(() => page.goto(`${server.url}/w/diagrams`));
+      const diagram = page.locator("main .mermaid svg");
+      yield* step(() => diagram.waitFor());
+      expect(yield* step(() => diagram.textContent())).toContain("Finish");
+      // The label's HTML runs nothing.
+      expect(yield* step(() => page.locator("main .mermaid [onerror]").count())).toBe(0);
+      const broken = page.locator("main .mermaid-source");
+      yield* step(() => broken.getByText("Diagram not drawn:").waitFor());
+      expect(yield* step(() => broken.locator("code").textContent())).toContain("broken[[[");
+    }),
+  );
+
   it.effect("a wiki without a README opens on its first page, and history pins a page to a commit", () =>
     Effect.gen(function* () {
       const server = yield* Server;
