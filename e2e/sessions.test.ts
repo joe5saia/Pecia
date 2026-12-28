@@ -5,8 +5,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Server } from "./support/Server.ts";
-import { ServerLive } from "./support/Server.ts";
+import { Server, ServerLive } from "./support/Server.ts";
 import { api, asSandbox, createWorkspace, openSandbox, repoOf } from "./support/Wiki.ts";
 
 // Workspaces, sessions and what the API answers each kind of caller.
