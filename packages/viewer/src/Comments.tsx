@@ -19,12 +19,12 @@ import {
   currentReader,
   deleteComment,
   editComment,
+  Failure,
   listThreads,
   replyToThread,
   run,
   setThreadState,
 } from "./api.ts";
-import { Failure } from "./api.ts";
 import type { Page } from "./Markdown.tsx";
 import { timeAgo } from "./time.ts";
 
