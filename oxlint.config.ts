@@ -30,6 +30,8 @@ export default defineConfig({
     "pecia/match-unions": "error",
     "pecia/run-at-the-edge": "error",
     "no-nested-ternary": "error",
+    // The preset turns it off since 0.4.0; logs go through Effect's `Logger` (AGENTS.md, "Effect style").
+    "no-console": "error",
     "no-restricted-imports": [
       "error",
       {
